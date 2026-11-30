@@ -1,0 +1,2723 @@
+import {
+  ZHUYIN_SYMBOLS,
+  ZHUYIN_GROUPS,
+  ZHUYIN_TONES,
+  parseZhuyinSyllable,
+  getSymbolInfo
+} from './data/zhuyinData.js';
+import { getZhuyinStrokeGuide } from './data/zhuyinStrokeData.js';
+import {
+  BUILTIN_HANZI,
+  HANZI_LEVELS,
+  HANZI_MILESTONES
+} from './data/hanziData.js';
+import { speakMandarin, VoiceRecorder, FreeMandarinSpeechListener } from './services/audioService.js';
+import {
+  checkServerGeminiStatus,
+  hasActiveAiKey,
+  analyzePronunciationWithGemini,
+  buildSimulatedCoachFeedback,
+  evaluateFreeSpeechFeedback
+} from './services/geminiCoach.js';
+import { StrokeTracePad } from './services/strokeTracer.js';
+import { queryLocalDictionary, recognizeHandwrittenChar } from './services/dictService.js';
+import { ROOT_PICTOGRAM_SVGS } from './data/pictogramData.js';
+import { HANZI_ETYMOLOGY, PHONETIC_FAMILIES, RADICAL_FAMILIES } from './data/etymologyData.js';
+import { getCharacterVisualScene } from './services/visualSceneEngine.js';
+
+const STORAGE_STATE_KEY = 'bopomofo_hanzi_app_state_v1';
+
+const INITIAL_FAMILIES = [
+  { id: 'all', label: '모든 성모', symbols: null },
+  { id: 'labial', label: '입술 ㄅㄆㄇㄈ', symbols: ['ㄅ', 'ㄆ', 'ㄇ', 'ㄈ'] },
+  { id: 'alveolar', label: '혀끝 ㄉㄊㄋㄌ', symbols: ['ㄉ', 'ㄊ', 'ㄋ', 'ㄌ'] },
+  { id: 'velar', label: '혀뿌리 ㄍㄎㄏ', symbols: ['ㄍ', 'ㄎ', 'ㄏ'] },
+  { id: 'palatal', label: '혓바닥 ㄐㄑㄒ', symbols: ['ㄐ', 'ㄑ', 'ㄒ'] },
+  { id: 'retroflex', label: '혀말이 ㄓㄔㄕㄖ', symbols: ['ㄓ', 'ㄔ', 'ㄕ', 'ㄖ'] },
+  { id: 'sibilant', label: '앞니 ㄗㄘㄙ', symbols: ['ㄗ', 'ㄘ', 'ㄙ'] },
+  { id: 'zero', label: '영성모 ㄧㄨㄩ·모음', symbols: [''] }
+];
+
+function getTodayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function loadState() {
+  const defaults = {
+    targetGoal: 100,
+    masteredZhuyin: [],
+    hanziStatus: {}, // { [id]: 'known' | 'learning' | 'again' }
+    customHanzi: [],
+    todayDate: getTodayStr(),
+    todayIds: [],
+    showPinyin: false
+  };
+  try {
+    const raw = localStorage.getItem(STORAGE_STATE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    const merged = { ...defaults, ...parsed };
+    if (merged.todayDate !== getTodayStr()) {
+      merged.todayDate = getTodayStr();
+      merged.todayIds = [];
+    }
+    return merged;
+  } catch {
+    return defaults;
+  }
+}
+
+const appState = loadState();
+
+function persistState() {
+  localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(appState));
+  updateHeaderSummary();
+}
+
+// 런타임 UI 상태
+const ui = {
+  activeTab: 'dashboard',
+
+  // 주음 탭 ('chart' 바둑판 -> 클릭 시 'trace' 상하 50:50 따라쓰기)
+  zhuyinMode: 'chart', // 'chart' | 'trace' | 'tones' | 'quiz'
+  zhuyinGroup: 'all',
+  zhuyinDeck: [], // 현재 학습 순서(순차 또는 셔플된 심볼 배열)
+  zhuyinDeckPos: 0,
+  zhuyinShuffled: false,
+  zhuyinBlindTest: false,
+  zhuyinRevealed: false,
+  zhuyinQuiz: null,
+
+  // 한자 탭 ('grid' 바둑판이 기본 -> 클릭 시 'trace' 상하 50:50 따라쓰기)
+  hanziMode: 'grid', // 'grid' | 'trace' | 'spellquiz'
+  hanziLevelFilter: 'goal', // 'goal' (현재 목표 N자 범위) | 'all' (2,500자 전체) | 'unlearned' | 'review' | 1..6 (초등 1~6학년)
+  hanziInitialFilter: 'all',
+  hanziGridPage: 0, // 바둑판 100자 단위 고속 페이지 인덱스
+  hanziDeckIds: [], // 순차 또는 셔플된 한자 ID 배열
+  hanziDeckPos: 0,
+  hanziShuffled: false,
+  hanziBlindTest: false, // true면 백지 쓰기 테스트 모드 (밑그림 & 상단 한자 숨김)
+  hanziRevealed: false,
+  showPictogramOverlay: true, // Feature 1: 뿌리 상형문자 SVG 그림 패드 오버레이
+  writeStreak: 0,
+  spellQuiz: null,
+
+  // 🔍 옥편·검색 탭 (방안 A 키패드·통합검색 + 방안 B 무AI 손글씨 인식)
+  dictMode: 'type', // 'type' (방안 A) | 'draw' (방안 B)
+  dictQuery: '',
+  showZhuyinKeypad: true,
+  hwScope: 'all', // 'all' | 'hanzi' | 'zhuyin'
+  hwStrokes: [],
+  hwCanvasSize: 240,
+  hwCandidates: [],
+  hwPickedChar: '',
+
+  // AI 발음 코치 탭
+  coachCategory: 'zhuyin', // 'zhuyin' | 'hanzi'
+  coachIndex: 0,
+  isRecording: false,
+  isAnalyzing: false,
+  lastRecording: null,
+  lastDiagnosis: null
+};
+
+const recorder = new VoiceRecorder();
+const speechListener = new FreeMandarinSpeechListener();
+let activeTracePad = null;
+
+function destroyActiveTracePad() {
+  if (activeTracePad) {
+    activeTracePad.destroy();
+    activeTracePad = null;
+  }
+}
+
+const HANZI_PAGE_SIZE = 100;
+let cachedAllHanzi = null;
+let cachedHanziMap = null;
+
+function invalidateHanziCache() {
+  cachedAllHanzi = null;
+  cachedHanziMap = null;
+}
+
+function getAllHanzi() {
+  if (!cachedAllHanzi) {
+    cachedAllHanzi = [...BUILTIN_HANZI, ...(appState.customHanzi || [])];
+    cachedHanziMap = new Map(cachedAllHanzi.map((h) => [h.id, h]));
+  }
+  return cachedAllHanzi;
+}
+
+function getHanziById(id) {
+  if (!cachedHanziMap) getAllHanzi();
+  return cachedHanziMap.get(Number(id)) || null;
+}
+
+function getKnownHanziCount() {
+  return Object.values(appState.hanziStatus).filter((s) => s === 'known').length;
+}
+
+function getReviewHanziCount() {
+  return Object.values(appState.hanziStatus).filter((s) => s === 'learning' || s === 'again').length;
+}
+
+function markStudiedToday(tag) {
+  if (!appState.todayIds.includes(tag)) {
+    appState.todayIds.push(tag);
+  }
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+let toastTimer = null;
+function showToast(message) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.add('hidden');
+  }, 2300);
+}
+
+function updateHeaderSummary() {
+  const known = getKnownHanziCount();
+  const sub = document.getElementById('headerGoalSummary');
+  if (sub) {
+    sub.textContent = `목표 ${appState.targetGoal}자 중 ${known}자 암기 · 주음 ${appState.masteredZhuyin.length}/37`;
+  }
+}
+
+/**
+ * 대만 교과서 표준 세로 주음 루비 박스 HTML 생성
+ */
+function renderTwCharBox(hanzi, zhuyinRaw, { maskHanzi = false, hideZhuyin = false } = {}) {
+  const parsed = parseZhuyinSyllable(zhuyinRaw);
+  const displayChar = maskHanzi ? '？' : hanzi;
+  const charStyle = maskHanzi ? 'color: var(--primary); opacity: 0.45;' : '';
+
+  if (hideZhuyin) {
+    return `
+      <div class="tw-char-box">
+        <span class="tw-hanzi-main" style="${charStyle}">${escapeHtml(displayChar)}</span>
+        <div class="tw-zhuyin-vertical">
+          <div class="tw-zhuyin-phonetics" style="color: var(--text-muted);">？</div>
+        </div>
+      </div>
+    `;
+  }
+
+  const isNeutral = parsed.tone === '˙';
+  const sideTone = !isNeutral && parsed.tone ? parsed.tone : '';
+
+  return `
+    <div class="tw-char-box">
+      <span class="tw-hanzi-main" style="${charStyle}">${escapeHtml(displayChar)}</span>
+      <div class="tw-zhuyin-vertical">
+        ${isNeutral ? `<span class="neutral-dot">˙</span>` : ''}
+        <div class="tw-zhuyin-phonetics">
+          ${parsed.phoneticList.map((ch) => `<span>${escapeHtml(ch)}</span>`).join('')}
+        </div>
+        ${sideTone ? `<span class="tw-zhuyin-tone-side">${escapeHtml(sideTone)}</span>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+// ============================================================================
+// 덱(순차 / 셔플) 관리 헬퍼
+// ============================================================================
+function getFilteredZhuyinList() {
+  return ui.zhuyinGroup === 'all'
+    ? ZHUYIN_SYMBOLS
+    : ZHUYIN_SYMBOLS.filter((s) => s.type === ui.zhuyinGroup);
+}
+
+function syncZhuyinDeck({ shuffle = false, focusSymbol = null } = {}) {
+  const base = getFilteredZhuyinList().map((s) => s.symbol);
+  ui.zhuyinShuffled = shuffle;
+  ui.zhuyinDeck = shuffle ? shuffleArray(base) : base;
+  if (focusSymbol) {
+    const idx = ui.zhuyinDeck.indexOf(focusSymbol);
+    ui.zhuyinDeckPos = idx >= 0 ? idx : 0;
+  } else {
+    ui.zhuyinDeckPos = 0;
+  }
+  ui.zhuyinRevealed = false;
+}
+
+function getFilteredHanziList() {
+  let list = getAllHanzi();
+
+  if (ui.hanziLevelFilter === 'goal') {
+    list = list.filter((h) => h.id <= appState.targetGoal || h.isCustom);
+  } else if (ui.hanziLevelFilter === 'pictogram') {
+    list = list.filter((h) => Boolean(ROOT_PICTOGRAM_SVGS[h.trad]));
+  } else if (ui.hanziLevelFilter === 'unlearned') {
+    list = list.filter((h) => appState.hanziStatus[h.id] !== 'known');
+  } else if (ui.hanziLevelFilter === 'review') {
+    list = list.filter((h) => appState.hanziStatus[h.id] === 'learning' || appState.hanziStatus[h.id] === 'again');
+  } else if (ui.hanziLevelFilter !== 'all') {
+    const lv = Number(ui.hanziLevelFilter);
+    list = list.filter((h) => h.level === lv);
+  }
+
+  if (ui.hanziInitialFilter !== 'all') {
+    const fam = INITIAL_FAMILIES.find((f) => f.id === ui.hanziInitialFilter);
+    if (fam && fam.symbols) {
+      list = list.filter((h) => {
+        const p = parseZhuyinSyllable(h.zhuyin);
+        return fam.symbols.includes(p.initial);
+      });
+    }
+  }
+
+  return list;
+}
+
+function syncHanziDeck({ shuffle = false, focusId = null } = {}) {
+  const baseIds = getFilteredHanziList().map((h) => h.id);
+  ui.hanziShuffled = shuffle;
+  ui.hanziDeckIds = shuffle ? shuffleArray(baseIds) : baseIds;
+  if (focusId != null) {
+    const idx = ui.hanziDeckIds.indexOf(focusId);
+    ui.hanziDeckPos = idx >= 0 ? idx : 0;
+  } else {
+    ui.hanziDeckPos = 0;
+  }
+  ui.hanziRevealed = false;
+}
+
+// ============================================================================
+// TAB 1: 대시보드 (숫자 목표 & 학습 현황)
+// ============================================================================
+function renderDashboard() {
+  const knownCount = getKnownHanziCount();
+  const reviewCount = getReviewHanziCount();
+  const totalAvailable = getAllHanzi().length;
+  const goal = appState.targetGoal;
+  const pct = Math.min(100, Math.round((knownCount / goal) * 100));
+  const remain = Math.max(0, goal - knownCount);
+  const zhuyinCount = appState.masteredZhuyin.length;
+  const zhuyinPct = Math.round((zhuyinCount / 37) * 100);
+
+  return `
+    <section class="card hero-card">
+      <div class="hero-top">
+        <div>
+          <div style="font-size:12.5px; opacity:0.9; font-weight:700;">나의 누적 암기 한자 수</div>
+          <div class="big-counter" style="margin-top:4px;">
+            ${knownCount} <small>/ 목표 ${goal}자 (${pct}%)</small>
+          </div>
+        </div>
+        <div style="font-size:34px;">🏆</div>
+      </div>
+
+      <div class="progress-track">
+        <div class="progress-fill" style="width:${pct}%"></div>
+      </div>
+      <div style="display:flex; justify-content:space-between; font-size:12px; opacity:0.92;">
+        <span>${remain === 0 ? `🎉 목표 ${goal}자를 달성했습니다! 다음 목표에 도전하세요!` : `목표 ${goal}자까지 ${remain}자 남았어요!`}</span>
+        <span>수록 ${totalAvailable}자</span>
+      </div>
+
+      <div class="goal-selector" aria-label="목표 한자 수 선택">
+        ${HANZI_MILESTONES.map(
+          (m) => `
+          <button type="button" class="goal-chip ${goal === m.target ? 'active' : ''}" data-action="set-goal" data-goal="${m.target}">
+            ${escapeHtml(m.shortLabel || `목표 ${m.target}자`)}
+          </button>`
+        ).join('')}
+      </div>
+    </section>
+
+    <div class="stat-grid-3">
+      <div class="stat-box">
+        <div class="num">${zhuyinCount}<span style="font-size:12px;color:var(--text-muted)">/37</span></div>
+        <div class="lbl">주음부호 암기</div>
+      </div>
+      <div class="stat-box">
+        <div class="num">${appState.todayIds.length}</div>
+        <div class="lbl">오늘 학습 항목</div>
+      </div>
+      <div class="stat-box">
+        <div class="num" style="color:var(--amber);">${reviewCount}</div>
+        <div class="lbl">복습 필요 한자</div>
+      </div>
+    </div>
+
+    <section class="card">
+      <h2 class="section-title">
+        <span>✍️ 바둑판 & 따라쓰기 바로 시작</span>
+        <span class="badge primary">초등 1~6학년 ${totalAvailable}자</span>
+      </h2>
+      <div style="margin-bottom:12px;">
+        <div style="display:flex; justify-content:space-between; font-size:12.5px; font-weight:700;">
+          <span>STEP 1. 주음부호 37자 완성도</span>
+          <span style="color:var(--primary);">${zhuyinPct}% (${zhuyinCount}/37자)</span>
+        </div>
+        <div class="progress-track light">
+          <div class="progress-fill" style="width:${zhuyinPct}%"></div>
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <button type="button" class="primary-btn" data-action="goto-tab" data-tab="zhuyin">ㄅㄆ 주음 바둑판·쓰기</button>
+        <button type="button" class="primary-btn" style="background:#0284c7;" data-action="open-goal-hanzi">漢字 목표 ${goal}자 학습</button>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
+        <button type="button" class="soft-btn" data-action="quick-hanzi-shuffle">🔀 목표 ${goal}자 셔플 테스트</button>
+        <button type="button" class="soft-btn" data-action="goto-tab" data-tab="dict">🔍 주음·한자·필기 검색</button>
+      </div>
+      <button type="button" class="soft-btn" style="width:100%; margin-top:8px; background:#fffbeb; border-color:#fde68a; color:#92400e;" data-action="open-pictogram-course">
+        🎨 뿌리 상형문자 그림 겹쳐쓰기 & 레고 분해 체험하기 →
+      </button>
+    </section>
+
+    <section class="card">
+      <div class="section-title">
+        <span>📈 한자 숫자 정복 로드맵 (클릭 시 목표 적용·학습)</span>
+        <button type="button" class="soft-btn" style="padding:5px 10px; font-size:11.5px;" data-action="open-add-hanzi">+ 한자 추가</button>
+      </div>
+      <p style="font-size:11.5px; color:var(--text-sub); margin:-4px 0 10px;">
+        위쪽 목표 버튼과 아래 로드맵은 동일하게 연동됩니다. 이미 선택된 목표를 한 번 더 누르면 해당 범위 바둑판으로 바로 이동합니다.
+      </p>
+      <div class="milestone-list">
+        ${HANZI_MILESTONES.map((m) => {
+          const achieved = knownCount >= m.target;
+          const isSelected = goal === m.target;
+          return `
+            <button type="button" class="milestone-item ${achieved ? 'achieved' : ''} ${isSelected ? 'selected' : ''}"
+                    data-action="set-goal" data-goal="${m.target}">
+              <div>
+                <div style="font-weight:800; font-size:13.5px; color:var(--text-main);">
+                  ${escapeHtml(m.badge)} — ${escapeHtml(m.title)}
+                </div>
+                <div style="font-size:11.5px; color:var(--text-sub); margin-top:2px;">${escapeHtml(m.desc)}</div>
+              </div>
+              <span class="badge ${achieved ? 'good' : isSelected ? 'primary' : ''}">
+                ${isSelected ? `선택됨 · 학습 →` : achieved ? '달성!' : `${Math.min(knownCount, m.target)}/${m.target}`}
+              </span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    </section>
+  `;
+}
+
+// ============================================================================
+// TAB 2: 주음부호 37자 (바둑판 기본 -> 클릭 시 상·하 50:50 따라쓰기 & 셔플)
+// ============================================================================
+function generateZhuyinQuizQuestion() {
+  const target = ZHUYIN_SYMBOLS[Math.floor(Math.random() * ZHUYIN_SYMBOLS.length)];
+  const distractors = ZHUYIN_SYMBOLS.filter((s) => s.symbol !== target.symbol)
+    .sort(() => Math.random() - 0.5)
+    .slice(0, 3);
+  const choices = [target, ...distractors].sort(() => Math.random() - 0.5);
+  const askBySound = Math.random() < 0.5;
+  return { target, choices, askBySound, answered: null };
+}
+
+function renderZhuyinSplitTraceView() {
+  if (!ui.zhuyinDeck.length) {
+    syncZhuyinDeck({ shuffle: ui.zhuyinShuffled });
+  }
+  const symChar = ui.zhuyinDeck[ui.zhuyinDeckPos] || ZHUYIN_SYMBOLS[0].symbol;
+  const item = getSymbolInfo(symChar) || ZHUYIN_SYMBOLS[0];
+  const strokeGuide = getZhuyinStrokeGuide(item.symbol);
+  const strokeTotal = strokeGuide ? strokeGuide.strokeCount : 1;
+  const strokeSteps = strokeGuide ? strokeGuide.steps : [];
+  const mastered = appState.masteredZhuyin.includes(item.symbol);
+  const maskShape = ui.zhuyinBlindTest && !ui.zhuyinRevealed;
+
+  return `
+    <!-- 상단 절반: 선택한 주음부호 1개 집중 설명 + 필순 단계 가이드 -->
+    <section class="split-top-half">
+      <div class="split-toolbar">
+        <button type="button" class="chip-action" data-action="zhuyin-back-grid">⊞ 바둑판</button>
+        <div style="display:flex; gap:4px; align-items:center;">
+          <button type="button" class="chip-action ${ui.zhuyinShuffled ? 'shuffle-on' : 'active'}" data-action="zhuyin-toggle-shuffle">
+            ${ui.zhuyinShuffled ? `🔀 셔플 (${ui.zhuyinDeckPos + 1}/${ui.zhuyinDeck.length})` : `🔢 순차 (${ui.zhuyinDeckPos + 1}/${ui.zhuyinDeck.length})`}
+          </button>
+          ${ui.zhuyinShuffled ? `<button type="button" class="chip-action" data-action="zhuyin-reshuffle" title="다시 섞기">🔄</button>` : ''}
+          <button type="button" class="chip-action ${ui.zhuyinBlindTest ? 'active' : ''}" data-action="zhuyin-toggle-blind">
+            ${ui.zhuyinBlindTest ? '📝 백지테스트' : '👁️ 밑그림ON'}
+          </button>
+        </div>
+      </div>
+
+      <div class="split-char-showcase">
+        <div class="tw-char-box" style="min-width:92px;">
+          <span class="tw-hanzi-main" style="${maskShape ? 'color:var(--primary);opacity:0.4;' : 'color:var(--primary);'}">
+            ${maskShape ? '？' : escapeHtml(item.symbol)}
+          </span>
+        </div>
+        <div class="split-char-info">
+          <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap; margin-bottom:2px;">
+            <span class="badge primary">${escapeHtml(item.subGroup)}</span>
+            <span class="badge">총 ${strokeTotal}획</span>
+            ${mastered ? '<span class="badge good">✅ 암기됨</span>' : ''}
+          </div>
+          <div class="hun">${escapeHtml(item.readSound)} · 병음 [${escapeHtml(item.pinyin)}]</div>
+          <div class="mean">🧠 ${escapeHtml(item.mnemonic)}</div>
+          <div class="sub-meta">대표 한자: <strong class="zh-font">${escapeHtml(item.sample.hanzi)}</strong> (${escapeHtml(item.sample.zhuyin)} · ${escapeHtml(item.sample.meaning)})</div>
+        </div>
+      </div>
+
+      ${
+        strokeSteps.length
+          ? `
+        <div class="stroke-step-bar" id="topStrokeStepBar" aria-label="주음부호 쓰는 순서 가이드">
+          <span style="font-size:11px; font-weight:800; color:var(--primary-dark); flex-shrink:0;">✍️ 필순:</span>
+          ${strokeSteps
+            .map(
+              (desc, idx) => `
+            <button type="button" class="stroke-step-chip ${idx === 0 ? 'current' : ''}"
+                    data-action="preview-stroke-step" data-idx="${idx}">
+              ${escapeHtml(desc)}
+            </button>`
+            )
+            .join('')}
+        </div>`
+          : ''
+      }
+
+      <div class="split-quick-actions">
+        <button type="button" data-action="speak-symbol" data-symbol="${escapeHtml(item.symbol)}">🔊 기본발음</button>
+        <button type="button" data-action="speak-symbol-slow" data-symbol="${escapeHtml(item.symbol)}">🐢 느리게</button>
+        <button type="button" data-action="open-symbol" data-symbol="${escapeHtml(item.symbol)}">👄 입모양팁</button>
+        <button type="button" data-action="coach-this-symbol" data-symbol="${escapeHtml(item.symbol)}">🎙️ AI교정</button>
+      </div>
+    </section>
+
+    <!-- 하단 절반: 번호·화살표 가이드가 포함된 터치 따라쓰기 패드 -->
+    <section class="split-bottom-half">
+      <div class="trace-header-bar">
+        <div class="trace-status-text" id="traceStatusLabel">
+          ${maskShape ? `📝 소리와 힌트만 보고 총 ${strokeTotal}획 순서대로 써보세요!` : `✏️ 1 / ${strokeTotal}획 — ①번 원에서 화살표 방향으로 따라 쓰세요`}
+        </div>
+        <div class="trace-tools">
+          <button type="button" data-action="trace-demo">▶️ 획순</button>
+          <button type="button" data-action="trace-hint">💡 힌트</button>
+          <button type="button" data-action="trace-clear">🧹 지우기</button>
+        </div>
+      </div>
+
+      <div class="trace-canvas-holder" id="activeTraceHolder"
+           data-trace-kind="zhuyin"
+           data-trace-char="${escapeHtml(item.symbol)}"
+           data-trace-strokes="${strokeTotal}"
+           data-trace-ghost="${!maskShape}">
+      </div>
+
+      <div class="split-nav-footer">
+        <button type="button" style="background:var(--surface-soft); color:var(--text-main);" data-action="zhuyin-prev">← 이전</button>
+        <button type="button" style="background:var(--emerald); color:#fff;" data-action="zhuyin-master-next" data-symbol="${escapeHtml(item.symbol)}">
+          🎯 암기완료 & 다음 →
+        </button>
+        <button type="button" style="background:var(--primary-light); color:var(--primary-dark);" data-action="zhuyin-next">다음 →</button>
+      </div>
+    </section>
+  `;
+}
+
+function renderZhuyinTab() {
+  if (ui.zhuyinMode === 'trace') {
+    return renderZhuyinSplitTraceView();
+  }
+
+  const modeTabs = `
+    <div class="pill-tabs">
+      <button type="button" class="pill-btn ${ui.zhuyinMode === 'chart' ? 'active' : ''}" data-action="zhuyin-mode" data-mode="chart">⊞ 37자 바둑판</button>
+      <button type="button" class="pill-btn ${ui.zhuyinMode === 'tones' ? 'active' : ''}" data-action="zhuyin-mode" data-mode="tones">🎵 5성조 가이드</button>
+      <button type="button" class="pill-btn ${ui.zhuyinMode === 'quiz' ? 'active' : ''}" data-action="zhuyin-mode" data-mode="quiz">⚡ 4지선다 퀴즈</button>
+    </div>
+  `;
+
+  if (ui.zhuyinMode === 'tones') {
+    return `
+      ${modeTabs}
+      <div class="card">
+        <h2 class="section-title">대만 주음부호 5성조 표기 규칙</h2>
+        <p style="font-size:12.5px; color:var(--text-sub); margin:0 0 12px;">
+          병음과 달리 주음부호는 <strong>제1성에 성조 기호를 생략</strong>하고, 경성(˙)은 글자 맨 위(세로쓰기)나 앞에 점을 찍습니다.
+        </p>
+        <div class="diagnosis-list">
+          ${ZHUYIN_TONES.map(
+            (t) => `
+            <div class="diag-card good" style="border-left-color:var(--primary);">
+              <div class="diag-head">
+                <span>${escapeHtml(t.name)} <strong class="zh-font" style="color:var(--rose);">${escapeHtml(t.displayMark)}</strong></span>
+                <button type="button" class="soft-btn" style="padding:4px 9px; font-size:11.5px;" data-action="speak-hanzi" data-text="${escapeHtml(t.example.hanzi)}">
+                  🔊 ${escapeHtml(t.example.hanzi)} (${escapeHtml(t.example.zhuyin)})
+                </button>
+              </div>
+              <div style="font-size:12px; font-weight:700; color:var(--primary-dark); margin-bottom:4px;">음높이: ${escapeHtml(t.contour)} · ${escapeHtml(t.pitchDesc)}</div>
+              <div style="font-size:12px; color:var(--text-sub);">💡 ${escapeHtml(t.tip)}</div>
+            </div>
+          `
+          ).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  if (ui.zhuyinMode === 'quiz') {
+    if (!ui.zhuyinQuiz) ui.zhuyinQuiz = generateZhuyinQuizQuestion();
+    const q = ui.zhuyinQuiz;
+    return `
+      ${modeTabs}
+      <div class="card" style="text-align:center;">
+        <div class="hanzi-meta-row">
+          <span class="badge primary">주음부호 순발력 테스트</span>
+          <span>마스터: ${appState.masteredZhuyin.length} / 37자</span>
+        </div>
+
+        ${
+          q.askBySound
+            ? `
+            <p style="font-size:13px; color:var(--text-sub); margin:6px 0;">아래 발음·연상 힌트에 해당하는 주음부호는?</p>
+            <div style="font-size:22px; font-weight:800; color:var(--primary-dark); margin:12px 0 6px;">
+              [${escapeHtml(q.target.readSound)}] · 대표한자 ${escapeHtml(q.target.sample.hanzi)}(${escapeHtml(q.target.sample.meaning)})
+            </div>
+            <button type="button" class="soft-btn" data-action="speak-symbol" data-symbol="${escapeHtml(q.target.symbol)}">🔊 소리 다시 듣기</button>
+          `
+            : `
+            <p style="font-size:13px; color:var(--text-sub); margin:6px 0;">이 주음부호의 올바른 소리와 대표 한자는?</p>
+            <div class="zh-font" style="font-size:68px; font-weight:900; color:var(--primary); line-height:1.1; margin:8px 0;">
+              ${escapeHtml(q.target.symbol)}
+            </div>
+            <div style="font-size:12px; color:var(--text-sub);">유래 힌트: ${escapeHtml(q.target.originHanzi)}</div>
+          `
+        }
+
+        <div class="quiz-choices">
+          ${q.choices
+            .map((c) => {
+              let cls = '';
+              if (q.answered) {
+                if (c.symbol === q.target.symbol) cls = 'correct';
+                else if (c.symbol === q.answered) cls = 'wrong';
+              }
+              const label = q.askBySound
+                ? `<span class="zh-font" style="font-size:28px;">${escapeHtml(c.symbol)}</span>`
+                : `<div>${escapeHtml(c.readSound)}</div><div style="font-size:12px; color:var(--text-sub); margin-top:2px;">${escapeHtml(c.sample.hanzi)} (${escapeHtml(c.sample.meaning)})</div>`;
+              return `
+                <button type="button" class="quiz-choice-btn ${cls}" data-action="answer-zhuyin-quiz" data-symbol="${escapeHtml(c.symbol)}" ${q.answered ? 'disabled' : ''}>
+                  ${label}
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+
+        ${
+          q.answered
+            ? `
+            <div style="margin-top:14px; padding:12px; background:var(--surface-soft); border-radius:12px; text-align:left; font-size:12.5px;">
+              <strong>${q.answered === q.target.symbol ? '🎉 정답입니다! 암기 목록에 반영되었어요.' : `💡 정답은 ${q.target.symbol} [${q.target.readSound}] 입니다.`}</strong>
+              <div style="margin-top:4px; color:var(--text-sub);">연상법: ${escapeHtml(q.target.mnemonic)}</div>
+            </div>
+            <button type="button" class="primary-btn full-w" style="margin-top:12px;" data-action="next-zhuyin-quiz">다음 문제 풀기 →</button>
+          `
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  // 바둑판 기본 모드
+  const filtered = getFilteredZhuyinList();
+
+  return `
+    ${modeTabs}
+    <div class="pill-tabs" style="margin-top:-4px;">
+      ${ZHUYIN_GROUPS.map(
+        (g) => `
+        <button type="button" class="pill-btn ${ui.zhuyinGroup === g.id ? 'active' : ''}" data-action="zhuyin-group" data-group="${g.id}">
+          ${escapeHtml(g.label)}
+        </button>`
+      ).join('')}
+    </div>
+
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px;">
+      <button type="button" class="primary-btn" style="padding:10px;" data-action="start-zhuyin-seq">🔢 순서대로 따라쓰기</button>
+      <button type="button" class="primary-btn" style="padding:10px; background:#7c3aed;" data-action="start-zhuyin-shuffle">🔀 셔플 무작위 테스트</button>
+    </div>
+
+    <p style="font-size:12px; color:var(--text-sub); margin:0 0 10px;">
+      글자를 누르면 <strong>상단 설명 + 하단 손가락 따라쓰기 화면</strong>이 열립니다. (${appState.masteredZhuyin.length}/37 암기 완료)
+    </p>
+
+    <div class="zhuyin-grid">
+      ${filtered
+        .map((item) => {
+          const mastered = appState.masteredZhuyin.includes(item.symbol);
+          return `
+            <button type="button" class="zhuyin-tile ${mastered ? 'mastered' : ''}" data-action="select-zhuyin-tile" data-symbol="${escapeHtml(item.symbol)}">
+              ${mastered ? '<span class="check-mark">✅</span>' : ''}
+              <div class="sym">${escapeHtml(item.symbol)}</div>
+              <div class="pin">${escapeHtml(item.readSound)}</div>
+              <div class="ex">${escapeHtml(item.sample.hanzi)} ${escapeHtml(item.sample.zhuyin)}</div>
+            </button>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+function openSymbolDetailModal(symbolChar) {
+  const item = getSymbolInfo(symbolChar);
+  if (!item) return;
+  const mastered = appState.masteredZhuyin.includes(item.symbol);
+  const modal = document.getElementById('symbolModal');
+  const body = document.getElementById('symbolModalBody');
+
+  body.innerHTML = `
+    <div class="sheet-header">
+      <div>
+        <span class="badge primary">${escapeHtml(item.subGroup)}</span>
+        <h3 id="symbolModalTitle" style="margin-top:6px;">주음부호 <span class="zh-font" style="color:var(--primary); font-size:24px;">${escapeHtml(item.symbol)}</span> — ${escapeHtml(item.readSound)}</h3>
+      </div>
+      <button class="close-btn" data-close="symbolModal" type="button">✕</button>
+    </div>
+
+    <div class="diag-card good" style="margin-bottom:10px; border-left-color:var(--primary);">
+      <div class="diag-head"><span>🧠 한자 유래 & 초고속 연상법</span></div>
+      <div style="font-size:13px;"><strong>유래 한자:</strong> ${escapeHtml(item.originHanzi)}</div>
+      <div style="font-size:13px; margin-top:4px; color:var(--primary-dark); font-weight:700;">${escapeHtml(item.mnemonic)}</div>
+    </div>
+
+    <div class="diag-card warn" style="margin-bottom:14px;">
+      <div class="diag-head"><span>👄 입모양·혀 위치 & 한국인 주의 포인트</span></div>
+      <div style="font-size:12.5px; margin-bottom:5px;">${escapeHtml(item.articulation)}</div>
+      <div style="font-size:12px; color:#92400e;">⚠️ ${escapeHtml(item.commonMistake)}</div>
+    </div>
+
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+      <button type="button" class="soft-btn" style="border-color:var(--primary); color:var(--primary);" data-action="coach-this-symbol" data-symbol="${escapeHtml(item.symbol)}">
+        🎙️ AI 발음 교정받기
+      </button>
+      <button type="button" class="primary-btn" style="background:${mastered ? 'var(--emerald)' : 'var(--primary)'};" data-action="toggle-master-zhuyin" data-symbol="${escapeHtml(item.symbol)}">
+        ${mastered ? '✅ 암기 완료됨' : '암기 완료 체크하기'}
+      </button>
+    </div>
+  `;
+
+  modal.classList.remove('hidden');
+}
+
+// ============================================================================
+// TAB 3: 기초한자 (바둑판식 배열 기본 -> 클릭 시 상·하 50:50 따라쓰기 & 셔플 테스트)
+// ============================================================================
+function buildSpellQuiz(hanziPool) {
+  const pool = hanziPool.length ? hanziPool : getAllHanzi();
+  const target = pool[Math.floor(Math.random() * pool.length)];
+  const parsed = parseZhuyinSyllable(target.zhuyin);
+
+  const expectedSeq =
+    parsed.tone === '˙'
+      ? ['˙', ...parsed.phoneticList]
+      : [...parsed.phoneticList, ...(parsed.tone ? [parsed.tone] : [])];
+
+  const allSymbols = ZHUYIN_SYMBOLS.map((s) => s.symbol);
+  const distractors = [];
+  while (distractors.length < Math.max(4, 10 - expectedSeq.length)) {
+    const pick = allSymbols[Math.floor(Math.random() * allSymbols.length)];
+    if (!expectedSeq.includes(pick) && !distractors.includes(pick)) {
+      distractors.push(pick);
+    }
+  }
+  const phoneticPad = [...new Set([...parsed.phoneticList, ...distractors])].slice(0, 10).sort(() => Math.random() - 0.5);
+
+  return {
+    target,
+    expectedSeq,
+    currentInput: [],
+    phoneticPad,
+    solved: false,
+    wrongAttempt: false
+  };
+}
+
+function renderHanziSplitTraceView() {
+  const all = getAllHanzi();
+  if (!ui.hanziDeckIds.length) {
+    syncHanziDeck({ shuffle: ui.hanziShuffled });
+  }
+  if (!ui.hanziDeckIds.length) {
+    ui.hanziMode = 'grid';
+    return renderHanziTab();
+  }
+
+  if (ui.hanziDeckPos >= ui.hanziDeckIds.length) ui.hanziDeckPos = 0;
+  if (ui.hanziDeckPos < 0) ui.hanziDeckPos = ui.hanziDeckIds.length - 1;
+
+  const targetId = ui.hanziDeckIds[ui.hanziDeckPos];
+  const item = getHanziById(targetId) || getAllHanzi()[0];
+  const parsed = parseZhuyinSyllable(item.zhuyin);
+  const status = appState.hanziStatus[item.id];
+  const maskForTest = ui.hanziBlindTest && !ui.hanziRevealed;
+  const etym = HANZI_ETYMOLOGY[item.trad] || null;
+  const visualScene = getCharacterVisualScene(item.trad);
+
+  // [ctype, radBase, radVar, radIcon, radKor, compCh, compZy, compHun, story]
+  const etymBadgeType = etym ? etym[0] : '한자';
+  const radBase = etym ? etym[1] : '';
+  const radVar = etym ? etym[2] : '';
+  const radIcon = etym ? etym[3] : '💡';
+  const radKor = etym ? etym[4] : '';
+  const compCh = etym ? etym[5] : '';
+  const compZy = etym ? etym[6] : '';
+  const etymStoryFull = etym ? etym[8] : `${item.korHunEum} (${item.meaning})`;
+
+  const compEntry = compCh ? getAllHanzi().find((h) => h.trad === compCh) || null : null;
+
+  // 클릭 없이 바로 상단에 펼쳐지는 고구마 줄기 형제 한자 목록 (소리 블록 가족 우선 -> 없으면 부수 가족)
+  const phonKey = compCh && PHONETIC_FAMILIES[compCh] ? compCh : PHONETIC_FAMILIES[item.trad] ? item.trad : '';
+  const inlineSiblingIds = phonKey
+    ? PHONETIC_FAMILIES[phonKey] || []
+    : radBase
+      ? (RADICAL_FAMILIES[radBase] || []).slice(0, 10)
+      : [];
+  const inlineSiblings = inlineSiblingIds.map((id) => getHanziById(id)).filter(Boolean);
+  const siblingGroupLabel = phonKey ? `🔗 [${phonKey}] 가족:` : `🎨 [${radVar}] 가족:`;
+
+  return `
+    <!-- 상단 절반: 클릭 없이 즉시 보이는 [그림+한자 듀얼카드 · 인라인 레고공식 · 전체 연상스토리 · 형제한자 바] -->
+    <section class="split-top-half">
+      <div class="split-toolbar">
+        <button type="button" class="chip-action" data-action="hanzi-back-grid">⊞ 바둑판</button>
+        <div style="display:flex; gap:4px; align-items:center;">
+          <button type="button" class="chip-action ${ui.hanziShuffled ? 'shuffle-on' : 'active'}" data-action="hanzi-toggle-shuffle">
+            ${ui.hanziShuffled ? `🔀 셔플 (${ui.hanziDeckPos + 1}/${ui.hanziDeckIds.length})` : `🔢 순차 (${ui.hanziDeckPos + 1}/${ui.hanziDeckIds.length})`}
+          </button>
+          ${ui.hanziShuffled ? `<button type="button" class="chip-action" data-action="hanzi-reshuffle" title="다시 섞기">🔄</button>` : ''}
+          <button type="button" class="chip-action ${ui.hanziBlindTest ? 'active' : ''}" data-action="hanzi-toggle-blind">
+            ${ui.hanziBlindTest ? '📝 백지테스트' : '👁️ 밑그림ON'}
+          </button>
+        </div>
+      </div>
+
+      <div class="split-char-showcase" style="gap:8px;">
+        <!-- 좌측: 2,500자 전 범위 컬러 SVG 시각 연상 그림 카드 (즉시 표시!) -->
+        <div class="dual-visual-card" data-action="open-etymology-modal" data-id="${item.id}" title="크게 보기">
+          <svg viewBox="0 0 100 100" width="56" height="56">${visualScene.cardSvg}</svg>
+        </div>
+
+        <!-- 중앙: 대만식 세로 주음 + 번체 한자 -->
+        ${renderTwCharBox(item.trad, item.zhuyin, { maskHanzi: maskForTest, hideZhuyin: false })}
+
+        <!-- 우측: 훈음·뜻 + 즉시 노출된 레고 조립 블록 -->
+        <div class="split-char-info">
+          <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
+            <span class="badge primary" style="padding:2px 7px; font-size:10.5px;">${item.level}학년 #${item.id}</span>
+            <span class="badge" style="padding:2px 7px; font-size:10.5px;">${item.strokes}획·${escapeHtml(etymBadgeType)}</span>
+            ${status === 'known' ? '<span class="badge good" style="padding:2px 6px; font-size:10px;">✅</span>' : ''}
+          </div>
+          <div class="hun" style="margin-top:2px;">${escapeHtml(item.korHunEum)} <span style="font-size:12px; font-weight:600; color:var(--text-sub);">(${escapeHtml(item.meaning)})</span></div>
+          ${
+            !maskForTest
+              ? `
+            <div class="inline-lego-pills">
+              <span class="inline-lego-tag meaning">${escapeHtml(radIcon)} ${escapeHtml(radVar)} (${escapeHtml(radKor)})</span>
+              ${
+                compCh
+                  ? `<span style="font-size:11px; color:var(--text-muted); font-weight:900;">+</span>
+                     <button type="button" class="inline-lego-tag sound" ${compEntry ? `data-action="etym-jump-hanzi" data-id="${compEntry.id}"` : ''}>
+                       🧩 ${escapeHtml(compCh)} ${escapeHtml(compZy)}
+                     </button>`
+                  : ''
+              }
+            </div>`
+              : `<div class="sub-meta">그림과 주음·뜻을 보고 아래에 한자를 써보세요!</div>`
+          }
+        </div>
+      </div>
+
+      ${
+        !maskForTest
+          ? `
+        <!-- 잘리지 않고 전체 문장이 한눈에 바로 보이는 연상 스토리 -->
+        <div class="etym-story-open-box" data-action="open-etymology-modal" data-id="${item.id}" style="cursor:pointer;">
+          ${escapeHtml(etymStoryFull)}
+          <span style="font-size:10.5px; color:#b45309; text-decoration:underline; margin-left:4px;">크게보기▸</span>
+        </div>
+
+        <!-- 모달을 열지 않아도 바로 눌러서 이동하는 형제 한자 가로 바 -->
+        ${
+          inlineSiblings.length >= 2
+            ? `
+          <div class="inline-siblings-strip" aria-label="형제 한자 바로 이동">
+            <span style="font-size:11px; font-weight:900; color:var(--primary-dark); flex-shrink:0;">${escapeHtml(siblingGroupLabel)}</span>
+            ${inlineSiblings
+              .map(
+                (sh) => `
+              <button type="button" class="sib-mini-chip ${sh.id === item.id ? 'active' : ''}"
+                      data-action="etym-jump-hanzi" data-id="${sh.id}">
+                <span class="zh-font">${escapeHtml(sh.trad)}</span>
+                <span class="zh-font" style="font-size:10px; opacity:0.85;">${escapeHtml(sh.zhuyin)}</span>
+              </button>`
+              )
+              .join('')}
+          </div>`
+            : ''
+        }`
+          : ''
+      }
+
+      <div class="split-quick-actions">
+        <button type="button" data-action="speak-hanzi" data-text="${escapeHtml(item.trad)}">🔊 발음(${escapeHtml(item.simp)})</button>
+        <button type="button" data-action="speak-hanzi" data-text="${escapeHtml(item.word)}">🗣️ ${escapeHtml(item.word)}</button>
+        <button type="button" data-action="open-etymology-modal" data-id="${item.id}">🔍 그림확대</button>
+        <button type="button" data-action="coach-this-hanzi" data-id="${item.id}">🎙️ AI교정</button>
+      </div>
+    </section>
+
+    <!-- 하단 절반 (밑에 절반): 2,500자 모든 한자에 컬러 SVG 그림 오버레이 지원! -->
+    <section class="split-bottom-half">
+      <div class="trace-header-bar">
+        <div class="trace-status-text" id="traceStatusLabel">
+          ✏️ 1 / ${item.strokes}획 — ${ui.showPictogramOverlay ? '배경 그림과 함께 번호대로 따라 쓰세요' : '번호 원에서 화살표 방향으로 따라 쓰세요'}
+        </div>
+        <div class="trace-tools">
+          <button type="button" style="${ui.showPictogramOverlay ? 'background:#fef3c7;border-color:#fbbf24;color:#92400e;' : ''}" data-action="toggle-picto-overlay">
+            🎨 그림${ui.showPictogramOverlay ? 'ON' : 'OFF'}
+          </button>
+          <button type="button" data-action="trace-demo">▶️ 획순</button>
+          <button type="button" data-action="trace-hint">💡 힌트</button>
+          <button type="button" data-action="trace-clear">🧹 지우기</button>
+        </div>
+      </div>
+
+      <div class="trace-canvas-holder" id="activeTraceHolder"
+           data-trace-kind="hanzi"
+           data-trace-id="${item.id}"
+           data-trace-char="${escapeHtml(item.trad)}"
+           data-trace-strokes="${item.strokes}"
+           data-trace-ghost="${!maskForTest}"
+           data-trace-picto="${ui.showPictogramOverlay && !maskForTest}">
+      </div>
+
+      <div class="split-nav-footer">
+        <button type="button" style="background:var(--surface-soft); color:var(--text-main);" data-action="hanzi-prev">← 이전</button>
+        <button type="button" style="background:var(--emerald); color:#fff;" data-action="hanzi-master-next" data-id="${item.id}">
+          🎯 암기완료(+1) & 다음 →
+        </button>
+        <button type="button" style="background:var(--primary-light); color:var(--primary-dark);" data-action="hanzi-next">다음 →</button>
+      </div>
+    </section>
+  `;
+}
+
+function renderHanziTab() {
+  if (ui.hanziMode === 'trace') {
+    return renderHanziSplitTraceView();
+  }
+
+  const knownCount = getKnownHanziCount();
+  const modeBar = `
+    <div class="pill-tabs">
+      <button type="button" class="pill-btn ${ui.hanziMode === 'grid' ? 'active' : ''}" data-action="hanzi-mode" data-mode="grid">⊞ 바둑판 (${knownCount}/${appState.targetGoal}자)</button>
+      <button type="button" class="pill-btn" data-action="start-hanzi-seq">✍️ 순서대로 따라쓰기</button>
+      <button type="button" class="pill-btn" data-action="start-hanzi-shuffle">🔀 셔플 테스트</button>
+      <button type="button" class="pill-btn ${ui.hanziMode === 'spellquiz' ? 'active' : ''}" data-action="hanzi-mode" data-mode="spellquiz">⌨️ 주음조합 퀴즈</button>
+    </div>
+  `;
+
+  const filterBar = `
+    <div class="pill-tabs" style="margin-top:-4px;">
+      <button type="button" class="pill-btn ${ui.hanziLevelFilter === 'goal' ? 'active' : ''}" data-action="hanzi-lv" data-lv="goal">🎯 목표 ${appState.targetGoal}자</button>
+      <button type="button" class="pill-btn ${ui.hanziLevelFilter === 'pictogram' ? 'active' : ''}" data-action="hanzi-lv" data-lv="pictogram">🎨 상형그림 뿌리</button>
+      <button type="button" class="pill-btn ${ui.hanziLevelFilter === 'all' ? 'active' : ''}" data-action="hanzi-lv" data-lv="all">전체 ${getAllHanzi().length}자</button>
+      <button type="button" class="pill-btn ${ui.hanziLevelFilter === 'unlearned' ? 'active' : ''}" data-action="hanzi-lv" data-lv="unlearned">미암기만</button>
+      <button type="button" class="pill-btn ${ui.hanziLevelFilter === 'review' ? 'active' : ''}" data-action="hanzi-lv" data-lv="review">복습필요</button>
+      ${HANZI_LEVELS.map(
+        (l) => `
+        <button type="button" class="pill-btn ${String(ui.hanziLevelFilter) === String(l.level) ? 'active' : ''}" data-action="hanzi-lv" data-lv="${l.level}">
+          초등 ${l.level}학년
+        </button>`
+      ).join('')}
+    </div>
+
+    <div class="pill-tabs" style="margin-top:-6px;">
+      ${INITIAL_FAMILIES.map(
+        (f) => `
+        <button type="button" class="pill-btn ${ui.hanziInitialFilter === f.id ? 'active' : ''}" data-action="hanzi-init" data-init="${f.id}">
+          ${escapeHtml(f.label)}
+        </button>`
+      ).join('')}
+    </div>
+  `;
+
+  const list = getFilteredHanziList();
+
+  if (ui.hanziMode === 'spellquiz') {
+    if (!ui.spellQuiz) ui.spellQuiz = buildSpellQuiz(list);
+    const sq = ui.spellQuiz;
+    const h = sq.target;
+    return `
+      ${modeBar}
+      <div class="card" style="text-align:center;">
+        <div class="hanzi-meta-row">
+          <span class="badge primary">주음부호로 한자 읽기 조합</span>
+          <button type="button" class="soft-btn" style="padding:4px 9px; font-size:11.5px;" data-action="speak-hanzi" data-text="${escapeHtml(h.trad)}">🔊 발음 힌트</button>
+        </div>
+
+        <div class="zh-font" style="font-size:66px; font-weight:900; line-height:1.1;">${escapeHtml(h.trad)}</div>
+        <div class="simp-compare">간체: <strong>${escapeHtml(h.simp)}</strong> · 총 ${h.strokes}획</div>
+        <div class="huneum-title" style="font-size:17px;">${escapeHtml(h.korHunEum)} — ${escapeHtml(h.meaning)}</div>
+
+        <div class="slot-display">
+          ${sq.currentInput.length ? sq.currentInput.map((c) => `<span>${escapeHtml(c)}</span>`).join('') : '<span style="font-size:13px; color:var(--text-muted); font-family:var(--ui-font);">아래 주음 키를 순서대로 눌러 조합하세요 (1성은 성조 생략)</span>'}
+        </div>
+
+        <div class="bopomofo-keypad">
+          ${sq.phoneticPad
+            .map(
+              (sym) => `
+            <button type="button" class="key-btn" data-action="spell-key" data-key="${escapeHtml(sym)}" ${sq.solved ? 'disabled' : ''}>
+              ${escapeHtml(sym)}
+            </button>`
+            )
+            .join('')}
+          <button type="button" class="key-btn" style="grid-column: span 2; font-family:var(--ui-font); font-size:13px;" data-action="spell-backspace" ${sq.solved ? 'disabled' : ''}>⌫ 지우기</button>
+        </div>
+
+        <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:8px;">
+          ${['ˊ', 'ˇ', 'ˋ', '˙']
+            .map(
+              (t) => `
+            <button type="button" class="key-btn tone-key" data-action="spell-key" data-key="${t}" ${sq.solved ? 'disabled' : ''}>
+              ${t} (${t === 'ˊ' ? '2성' : t === 'ˇ' ? '3성' : t === 'ˋ' ? '4성' : '경성'})
+            </button>`
+            )
+            .join('')}
+        </div>
+
+        ${
+          sq.wrongAttempt && !sq.solved
+            ? `<div style="margin-top:10px; font-size:12.5px; color:var(--rose); font-weight:700;">아쉬워요! 성모·운모 순서나 성조를 다시 확인해보세요. (경성 ˙은 맨 앞에 입력)</div>`
+            : ''
+        }
+
+        ${
+          sq.solved
+            ? `
+            <div style="margin-top:12px; padding:12px; background:var(--emerald-soft); border-radius:12px; color:#065f46; font-weight:700; font-size:13px;">
+              🎉 정답! ${escapeHtml(h.trad)} = ${escapeHtml(h.zhuyin)} (${escapeHtml(h.word)} ${escapeHtml(h.wordZhuyin)}: ${escapeHtml(h.wordMeaning)})
+            </div>
+            <button type="button" class="primary-btn full-w" style="margin-top:10px;" data-action="next-spell-quiz">다음 한자 조합하기 →</button>
+          `
+            : `
+            <button type="button" class="primary-btn full-w" style="margin-top:12px;" data-action="check-spell-quiz">정답 확인하기</button>
+          `
+        }
+      </div>
+    `;
+  }
+
+  // 기본 첫 화면: 바둑판식 배열!
+  if (!list.length) {
+    return `
+      ${modeBar}
+      ${filterBar}
+      <div class="card" style="text-align:center; padding:30px 16px;">
+        <div style="font-size:36px;">🎉</div>
+        <h3 style="margin:8px 0;">선택한 조건의 모든 한자를 완료했어요!</h3>
+        <button type="button" class="primary-btn" data-action="hanzi-lv" data-lv="all">전체 바둑판 보기</button>
+      </div>
+    `;
+  }
+
+  const totalPages = Math.max(1, Math.ceil(list.length / HANZI_PAGE_SIZE));
+  if (ui.hanziGridPage >= totalPages) ui.hanziGridPage = totalPages - 1;
+  if (ui.hanziGridPage < 0) ui.hanziGridPage = 0;
+
+  const pageStart = ui.hanziGridPage * HANZI_PAGE_SIZE;
+  const pageItems = list.slice(pageStart, pageStart + HANZI_PAGE_SIZE);
+
+  const pageSelectorHtml =
+    totalPages > 1
+      ? `
+      <div class="pill-tabs" style="margin-bottom:10px;" aria-label="바둑판 구간 이동">
+        ${Array.from({ length: totalPages })
+          .map((_, pIdx) => {
+            const sNum = list[pIdx * HANZI_PAGE_SIZE]?.id || pIdx * HANZI_PAGE_SIZE + 1;
+            const eItem = list[Math.min(list.length - 1, (pIdx + 1) * HANZI_PAGE_SIZE - 1)];
+            const eNum = eItem ? eItem.id : (pIdx + 1) * HANZI_PAGE_SIZE;
+            return `
+              <button type="button" class="pill-btn ${ui.hanziGridPage === pIdx ? 'active' : ''}"
+                      data-action="hanzi-grid-page" data-page="${pIdx}">
+                #${sNum}~#${eNum}
+              </button>`;
+          })
+          .join('')}
+      </div>`
+      : '';
+
+  return `
+    ${modeBar}
+    ${filterBar}
+
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+      <button type="button" class="primary-btn" style="padding:10px;" data-action="start-hanzi-seq">
+        🔢 순서대로 쓰기 (${list.length}자)
+      </button>
+      <button type="button" class="primary-btn" style="padding:10px; background:#7c3aed;" data-action="start-hanzi-shuffle">
+        🔀 셔플 테스트 (${list.length}자)
+      </button>
+    </div>
+
+    ${pageSelectorHtml}
+
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <span style="font-size:12px; color:var(--text-sub);">
+        현재 ${list.length}자 중 ${pageStart + 1}~${pageStart + pageItems.length}번째 표시 · 클릭 시 <strong>따라쓰기</strong>
+      </span>
+      <button type="button" class="soft-btn" style="padding:4px 9px; font-size:11px;" data-action="open-add-hanzi">+ 한자추가</button>
+    </div>
+
+    <div class="checkerboard-hanzi-grid">
+      ${pageItems
+        .map((h) => {
+          const st = appState.hanziStatus[h.id] || '';
+          const scene = getCharacterVisualScene(h.trad);
+          return `
+            <button type="button" class="checker-tile ${st}" data-action="select-hanzi-tile" data-id="${h.id}">
+              <span class="seq-num">#${h.id}</span>
+              ${st === 'known' ? '<span class="done-dot">✅</span>' : st ? '<span class="done-dot">📌</span>' : ''}
+              <div style="display:flex; align-items:center; justify-content:center; gap:4px; margin-top:6px;">
+                <svg class="checker-picto-mini" viewBox="0 0 100 100" aria-hidden="true">${scene.cardSvg}</svg>
+                <div class="hz" style="margin-top:0;">${escapeHtml(h.trad)}</div>
+              </div>
+              <div class="zy">${escapeHtml(h.zhuyin)}</div>
+              <div class="kr">${escapeHtml(h.korHunEum)}</div>
+            </button>
+          `;
+        })
+        .join('')}
+    </div>
+
+    ${
+      totalPages > 1
+        ? `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; gap:8px;">
+        <button type="button" class="soft-btn" data-action="hanzi-grid-page" data-page="${Math.max(0, ui.hanziGridPage - 1)}" ${ui.hanziGridPage === 0 ? 'disabled' : ''}>← 이전 100자</button>
+        <span style="font-size:12px; font-weight:700; color:var(--text-sub);">${ui.hanziGridPage + 1} / ${totalPages} 페이지</span>
+        <button type="button" class="soft-btn" data-action="hanzi-grid-page" data-page="${Math.min(totalPages - 1, ui.hanziGridPage + 1)}" ${ui.hanziGridPage >= totalPages - 1 ? 'disabled' : ''}>다음 100자 →</button>
+      </div>`
+        : ''
+    }
+  `;
+}
+
+// ============================================================================
+// TAB 4: 🔍 무AI 초고속 옥편·검색 (방안 A 키패드·통합검색 + 방안 B 손글씨 필기 인식)
+// ============================================================================
+function renderSingleDictEntryCard(h) {
+  const parsed = parseZhuyinSyllable(h.zhuyin);
+  const st = appState.hanziStatus[h.id];
+  const etym = HANZI_ETYMOLOGY[h.trad];
+  return `
+    <div class="dict-result-card">
+      ${renderTwCharBox(h.trad, h.zhuyin)}
+      <div style="flex:1; min-width:0;">
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap; margin-bottom:3px;">
+          <span class="badge primary">초등 ${h.level}학년 · #${h.id}</span>
+          <span class="badge">${h.strokes}획 · ${parsed.toneNumber === 5 ? '경성' : `${parsed.toneNumber}성`}</span>
+          ${st === 'known' ? '<span class="badge good">✅ 암기됨</span>' : ''}
+        </div>
+        <div style="font-size:16px; font-weight:900; color:var(--primary-dark);">${escapeHtml(h.korHunEum)}</div>
+        <div style="font-size:12.5px; color:var(--text-main); margin-top:1px;">뜻: <strong>${escapeHtml(h.meaning)}</strong></div>
+        <div style="font-size:11.5px; color:var(--text-sub); margin-top:3px;">
+          간체: <strong class="zh-font">${escapeHtml(h.simp)}</strong> · 활용: <strong class="zh-font">${escapeHtml(h.word)}</strong> (${escapeHtml(h.wordZhuyin)} ${escapeHtml(h.wordMeaning)})
+        </div>
+        ${etym ? `<div style="font-size:11px; color:#92400e; margin-top:4px; background:#fffbeb; padding:3px 7px; border-radius:6px;">${escapeHtml(etym[8])}</div>` : ''}
+      </div>
+      <div style="display:flex; flex-direction:column; gap:5px; flex-shrink:0;">
+        <button type="button" class="soft-btn" style="padding:6px 9px; font-size:11.5px;" data-action="speak-hanzi" data-text="${escapeHtml(h.trad)}">🔊 발음</button>
+        <button type="button" class="soft-btn" style="padding:6px 9px; font-size:11.5px; background:#fffbeb; border-color:#fde68a; color:#92400e;" data-action="open-etymology-modal" data-id="${h.id}">🧩 원리</button>
+        <button type="button" class="primary-btn" style="padding:6px 9px; font-size:11.5px;" data-action="dict-jump-trace" data-id="${h.id}">✍️ 쓰기</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderDictSymbolCard(symInfo) {
+  const sg = getZhuyinStrokeGuide(symInfo.symbol);
+  return `
+    <div class="dict-result-card" style="border-color:#818cf8; background:#f5f7ff;">
+      <div class="tw-char-box" style="min-width:74px;">
+        <span class="tw-hanzi-main" style="color:var(--primary);">${escapeHtml(symInfo.symbol)}</span>
+      </div>
+      <div style="flex:1; min-width:0;">
+        <span class="badge primary">주음부호 · ${escapeHtml(symInfo.subGroup)} (${sg ? `${sg.strokeCount}획` : ''})</span>
+        <div style="font-size:15.5px; font-weight:900; margin-top:3px;">소리: ${escapeHtml(symInfo.readSound)} · 병음 [${escapeHtml(symInfo.pinyin)}]</div>
+        <div style="font-size:12px; color:var(--text-sub); margin-top:2px;">🧠 ${escapeHtml(symInfo.mnemonic)}</div>
+        <div style="font-size:11.5px; color:var(--primary-dark); margin-top:2px;">대표 한자: <strong class="zh-font">${escapeHtml(symInfo.sample.hanzi)}</strong> (${escapeHtml(symInfo.sample.zhuyin)} · ${escapeHtml(symInfo.sample.meaning)})</div>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:6px; flex-shrink:0;">
+        <button type="button" class="soft-btn" style="padding:7px 10px; font-size:12px;" data-action="speak-symbol" data-symbol="${escapeHtml(symInfo.symbol)}">🔊 발음</button>
+        <button type="button" class="primary-btn" style="padding:7px 10px; font-size:12px;" data-action="select-zhuyin-tile" data-symbol="${escapeHtml(symInfo.symbol)}">✍️ 쓰기</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderDictResultsHtml(queryStr) {
+  const res = queryLocalDictionary(queryStr, getAllHanzi());
+
+  if (res.mode === 'empty') {
+    return `
+      <div class="card" style="text-align:center; padding:18px 14px;">
+        <div style="font-size:13px; font-weight:800; color:var(--primary-dark); margin-bottom:8px;">
+          💡 AI·인터넷 없이 로컬 2,500자 DB에서 0.001초 만에 찾아줍니다!
+        </div>
+        <div style="font-size:12px; color:var(--text-sub); margin-bottom:10px;">
+          아래 예시를 눌러보거나, 주음부호만·한자(번체/간체/단어)만·한국어 뜻을 자유롭게 입력해 보세요.
+        </div>
+        <div style="display:flex; gap:6px; justify-content:center; flex-wrap:wrap;">
+          ${['ㄒㄩㄝ', 'ㄓㄨㄥ', 'ㄕ', '學校', '臺灣', '배우다', '물']
+            .map(
+              (sample) =>
+                `<button type="button" class="soft-btn" style="font-size:12px; padding:6px 11px;" data-action="dict-quick-sample" data-q="${escapeHtml(sample)}">${escapeHtml(sample)}</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  let html = '';
+
+  // 여러 한자 단어/문장 입력 시 문장 전체 주음 독음 요약 박스 표시
+  if (res.sentenceBreakdown && res.sentenceBreakdown.length > 1) {
+    const fullText = res.sentenceBreakdown.map((b) => b.inputChar).join('');
+    html += `
+      <div class="card" style="background:#eef2ff; border-color:#c7d2fe; padding:12px 14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <span style="font-size:12px; font-weight:800; color:var(--primary-dark);">📖 입력한 한자 단어·문장 주음 분석</span>
+          <button type="button" class="soft-btn" style="padding:4px 10px; font-size:11.5px; background:#fff;" data-action="speak-hanzi" data-text="${escapeHtml(fullText)}">🔊 전체 발음</button>
+        </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          ${res.sentenceBreakdown
+            .map(
+              (b) => `
+            <div style="background:#fff; border-radius:10px; padding:6px 10px; text-align:center; border:1px solid #e0e7ff;">
+              <div class="zh-font" style="font-size:22px; font-weight:800;">${escapeHtml(b.entry ? b.entry.trad : b.inputChar)}</div>
+              <div class="zh-font" style="font-size:12px; font-weight:800; color:var(--primary);">${escapeHtml(b.entry ? b.entry.zhuyin : '미수록')}</div>
+              <div style="font-size:10.5px; color:var(--text-sub);">${escapeHtml(b.entry ? b.entry.korHunEum : '')}</div>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  if (res.symbolHit) {
+    html += renderDictSymbolCard(res.symbolHit);
+  }
+
+  if (!res.results.length && !res.symbolHit) {
+    html += `
+      <div class="card" style="text-align:center; padding:24px 14px;">
+        <div style="font-size:28px;">🔎</div>
+        <div style="font-size:14px; font-weight:800; margin-top:6px;">'${escapeHtml(queryStr)}'에 해당하는 초등 2,500자 항목이 없습니다.</div>
+        <div style="font-size:12px; color:var(--text-sub); margin-top:4px;">주음부호는 성조 없이(예: ㄒㄩㄝ) 입력해도 1~4성이 모두 검색됩니다!</div>
+      </div>
+    `;
+    return html;
+  }
+
+  if (res.results.length) {
+    html += `<div style="font-size:12px; font-weight:700; color:var(--text-sub); margin:4px 2px 8px;">검색 결과 ${res.results.length}건 ${res.mode === 'zhuyin' && !res.hasExplicitTone ? '(1성→4성·경성 순)' : ''}</div>`;
+    html += res.results.map((h) => renderSingleDictEntryCard(h)).join('');
+  }
+
+  return html;
+}
+
+function renderDictTab() {
+  const modeBar = `
+    <div class="pill-tabs">
+      <button type="button" class="pill-btn ${ui.dictMode === 'type' ? 'active' : ''}" data-action="dict-mode" data-mode="type">⌨️ 주음·한자·뜻 즉시검색 (방안 A)</button>
+      <button type="button" class="pill-btn ${ui.dictMode === 'draw' ? 'active' : ''}" data-action="dict-mode" data-mode="draw">✍️ 손으로 그려서 찾기 (방안 B)</button>
+    </div>
+  `;
+
+  if (ui.dictMode === 'draw') {
+    const pickedQuery = ui.hwPickedChar || (ui.hwCandidates[0]?.char ?? '');
+    return `
+      ${modeBar}
+      <div class="card" style="padding:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <div style="display:flex; gap:4px;">
+            <button type="button" class="chip-action ${ui.hwScope === 'all' ? 'active' : ''}" data-action="hw-scope" data-scope="all">전체</button>
+            <button type="button" class="chip-action ${ui.hwScope === 'hanzi' ? 'active' : ''}" data-action="hw-scope" data-scope="hanzi">한자만</button>
+            <button type="button" class="chip-action ${ui.hwScope === 'zhuyin' ? 'active' : ''}" data-action="hw-scope" data-scope="zhuyin">주음만</button>
+          </div>
+          <div style="display:flex; gap:5px;">
+            <button type="button" class="soft-btn" style="padding:5px 9px; font-size:11.5px;" data-action="hw-undo">↩️ 한획취소</button>
+            <button type="button" class="soft-btn" style="padding:5px 9px; font-size:11.5px;" data-action="hw-clear">🧹 지우기</button>
+          </div>
+        </div>
+
+        <div class="hw-draw-wrap">
+          <div class="hw-canvas-box" id="dictHwBox">
+            <svg class="trace-grid-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              <line x1="50" y1="0" x2="50" y2="100" stroke="#e2e8f0" stroke-width="0.7" stroke-dasharray="2.5,2.5" />
+              <line x1="0" y1="50" x2="100" y2="50" stroke="#e2e8f0" stroke-width="0.7" stroke-dasharray="2.5,2.5" />
+              <line x1="0" y1="0" x2="100" y2="100" stroke="#f1f5f9" stroke-width="0.6" stroke-dasharray="2,3" />
+              <line x1="100" y1="0" x2="0" y2="100" stroke="#f1f5f9" stroke-width="0.6" stroke-dasharray="2,3" />
+            </svg>
+            <canvas id="dictHwCanvas"></canvas>
+          </div>
+
+          <div style="width:100%;">
+            <div style="font-size:11.5px; font-weight:800; color:var(--text-sub);">
+              ${ui.hwStrokes.length ? `👇 인식된 후보 글자 (${ui.hwStrokes.length}획 그림 — 글자를 누르면 뜻·주음 표시)` : '👆 모르는 한자나 주음부호를 위 네모 칸에 손가락으로 그려보세요!'}
+            </div>
+            <div class="hw-candidates-bar" id="hwCandidatesBar">
+              ${ui.hwCandidates
+                .map(
+                  (c) => `
+                <button type="button" class="hw-cand-btn ${pickedQuery === c.char ? 'picked' : ''}"
+                        data-action="pick-hw-cand" data-char="${escapeHtml(c.char)}">
+                  ${escapeHtml(c.char)}
+                </button>`
+                )
+                .join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="dictResultsContainer">
+        ${pickedQuery ? renderDictResultsHtml(pickedQuery) : ''}
+      </div>
+    `;
+  }
+
+  // 방안 A: 주음 키패드 + 한자/뜻 통합 검색
+  return `
+    ${modeBar}
+    <div class="card" style="padding:12px;">
+      <div class="dict-search-bar">
+        <span>🔍</span>
+        <input id="dictSearchInput" type="text" value="${escapeHtml(ui.dictQuery)}"
+               placeholder="주음(ㄒㄩㄝ), 한자(學/学/學校), 뜻(배우다)" autocomplete="off" />
+        <button type="button" class="soft-btn" style="padding:4px 8px; font-size:11.5px;" data-action="dict-clear-query">✕</button>
+        <button type="button" class="chip-action ${ui.showZhuyinKeypad ? 'active' : ''}" data-action="dict-toggle-keypad">
+          ㄅㄆ 자판
+        </button>
+      </div>
+
+      ${
+        ui.showZhuyinKeypad
+          ? `
+        <div class="dict-keypad-box" aria-label="주음부호 입력 자판">
+          <div class="dict-keypad-grid">
+            ${ZHUYIN_SYMBOLS.map((s) => {
+              const cls = s.type === 'medial' ? 'medial' : s.type === 'final' ? 'final' : '';
+              return `<button type="button" class="dict-key ${cls}" data-action="dict-key" data-key="${escapeHtml(s.symbol)}">${escapeHtml(s.symbol)}</button>`;
+            }).join('')}
+            <button type="button" class="dict-key" style="grid-column: span 3; font-family:var(--ui-font); font-size:12px;" data-action="dict-backspace">⌫ 지우기</button>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:5px; margin-top:5px;">
+            <button type="button" class="dict-key tone" data-action="dict-key" data-key="ˊ">ˊ (2성)</button>
+            <button type="button" class="dict-key tone" data-action="dict-key" data-key="ˇ">ˇ (3성)</button>
+            <button type="button" class="dict-key tone" data-action="dict-key" data-key="ˋ">ˋ (4성)</button>
+            <button type="button" class="dict-key tone" data-action="dict-key" data-key="˙">˙ (경성)</button>
+          </div>
+        </div>`
+          : ''
+      }
+    </div>
+
+    <div id="dictResultsContainer">
+      ${renderDictResultsHtml(ui.dictQuery)}
+    </div>
+  `;
+}
+
+// ============================================================================
+// TAB 5: AI 주음부호·한자 발음 교정 코치
+// ============================================================================
+function getCurrentCoachTarget() {
+  if (ui.coachCategory === 'zhuyin') {
+    const idx = Math.max(0, Math.min(ZHUYIN_SYMBOLS.length - 1, ui.coachIndex));
+    const sym = ZHUYIN_SYMBOLS[idx];
+    return {
+      isSymbol: true,
+      index: idx,
+      total: ZHUYIN_SYMBOLS.length,
+      displayMain: sym.sample.hanzi,
+      subtitle: `주음 ${sym.symbol} [${sym.readSound}] 연습용 대표 한자 (${sym.sample.meaning})`,
+      zhuyin: sym.sample.zhuyin,
+      speakText: sym.sample.hanzi,
+      meaning: sym.sample.meaning,
+      tip: `${sym.articulation} (${sym.commonMistake})`
+    };
+  } else {
+    const all = getAllHanzi();
+    const idx = Math.max(0, Math.min(all.length - 1, ui.coachIndex));
+    const h = all[idx];
+    const p = parseZhuyinSyllable(h.zhuyin);
+    const initInfo = p.initial ? getSymbolInfo(p.initial) : null;
+    return {
+      isSymbol: false,
+      index: idx,
+      total: all.length,
+      displayMain: h.trad,
+      subtitle: `번체 ${h.trad} (간체 ${h.simp}) · ${h.korHunEum} · ${h.meaning}`,
+      zhuyin: h.zhuyin,
+      speakText: h.trad,
+      meaning: h.meaning,
+      tip: initInfo ? `성모 ${p.initial} 포인트: ${initInfo.articulation}` : '첫 모음의 입모양과 성조 높낮이를 선명하게 유지해보세요.'
+    };
+  }
+}
+
+function statusBadgeHtml(status, score) {
+  if (status === 'good') return `<span class="badge good">정확 ${score}점</span>`;
+  if (status === 'warn') return `<span class="badge warn">다듬기 ${score}점</span>`;
+  return `<span class="badge fix">교정필요 ${score}점</span>`;
+}
+
+function renderCoachTab() {
+  const target = getCurrentCoachTarget();
+  const parsed = parseZhuyinSyllable(target.zhuyin);
+  const diag = ui.lastDiagnosis;
+
+  return `
+    <div class="pill-tabs">
+      <button type="button" class="pill-btn ${ui.coachCategory === 'zhuyin' ? 'active' : ''}" data-action="coach-cat" data-cat="zhuyin">ㄅㄆ 주음 37자 대표음 연습</button>
+      <button type="button" class="pill-btn ${ui.coachCategory === 'hanzi' ? 'active' : ''}" data-action="coach-cat" data-cat="hanzi">漢字 초등한자 발음 연습</button>
+    </div>
+
+    <div class="card" style="text-align:center;">
+      <div class="hanzi-meta-row">
+        <span class="badge primary">
+          🎙️ 원어민 비교 & 성모·운모·성조 발음 점검
+        </span>
+        <span>${target.index + 1} / ${target.total}</span>
+      </div>
+
+      ${renderTwCharBox(target.displayMain, target.zhuyin)}
+      <div style="font-size:13.5px; font-weight:700; margin-top:10px; color:var(--primary-dark);">${escapeHtml(target.subtitle)}</div>
+
+      <div class="decompose-chips">
+        <span class="badge">성모: <strong>${escapeHtml(parsed.initial || '영성모')}</strong></span>
+        <span class="badge">개음·운모: <strong>${escapeHtml((parsed.medial || '') + (parsed.final || '') || '단독음절')}</strong></span>
+        <span class="badge">성조: <strong>${parsed.toneNumber === 5 ? '경성(˙)' : `${parsed.toneNumber}성(${parsed.tone || 'ˉ'})`}</strong></span>
+      </div>
+
+      <div style="background:var(--surface-soft); padding:10px 12px; border-radius:12px; font-size:12px; color:var(--text-sub); text-align:left; margin-bottom:12px;">
+        💡 <strong>발음 전 체크:</strong> ${escapeHtml(target.tip)}
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-bottom:8px;">
+        <button type="button" class="soft-btn" data-action="coach-prev">← 이전</button>
+        <button type="button" class="soft-btn" data-action="speak-hanzi" data-text="${escapeHtml(target.speakText)}">🔊 원어민</button>
+        <button type="button" class="soft-btn" data-action="speak-hanzi-slow" data-text="${escapeHtml(target.speakText)}">🐢 느리게</button>
+        <button type="button" class="soft-btn" data-action="coach-next">다음 →</button>
+      </div>
+
+      <div class="record-stage">
+        <button type="button" class="mic-record-btn ${ui.isRecording ? 'recording' : ''}" data-action="toggle-record" ${ui.isAnalyzing ? 'disabled' : ''} aria-label="음성 녹음 시작 또는 중지">
+          ${ui.isRecording ? '⏹️' : '🎙️'}
+        </button>
+        <div class="waveform-bars" id="waveformBars">
+          ${Array.from({ length: 16 })
+            .map(() => '<span></span>')
+            .join('')}
+        </div>
+        <div style="font-size:13px; font-weight:700; color:${ui.isRecording ? 'var(--rose)' : 'var(--text-sub)'};">
+          ${
+            ui.isAnalyzing
+              ? '발음을 분석하고 있습니다...'
+              : ui.isRecording
+                ? '크고 또렷하게 발음한 뒤 ⏹️ 버튼을 눌러주세요!'
+                : '마이크를 눌러 발음하고 원어민 소리와 비교해보세요'
+          }
+        </div>
+      </div>
+
+      <div style="display:flex; justify-content:center; gap:8px; margin-top:8px; flex-wrap:wrap;">
+        ${
+          ui.lastRecording?.audioUrl
+            ? `<button type="button" class="soft-btn" data-action="play-my-audio">▶️ 내 녹음 다시 듣기</button>`
+            : ''
+        }
+        <button type="button" class="soft-btn" data-action="run-demo-coach">👄 발음 교정 가이드 보기</button>
+      </div>
+    </div>
+
+    ${
+      diag
+        ? `
+      <section class="card">
+        <div class="section-title">
+          <span>🎯 발음 점검 리포트</span>
+          <span class="badge ${diag.overallScore >= 85 ? 'good' : diag.overallScore >= 65 ? 'warn' : 'fix'}" style="font-size:13px;">
+            ${diag.overallScore}점
+          </span>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; background:var(--surface-soft); padding:10px 12px; border-radius:12px; font-size:12.5px; margin-bottom:10px;">
+          <span>목표 주음: <strong class="zh-font" style="color:var(--primary);">${escapeHtml(target.zhuyin)}</strong></span>
+          <span>인식 결과: <strong class="zh-font">${escapeHtml(diag.heardZhuyin)} (${escapeHtml(diag.heardTranscript)})</strong></span>
+        </div>
+
+        <div class="diagnosis-list">
+          <div class="diag-card ${diag.initialFeedback.status}">
+            <div class="diag-head">
+              <span>1️⃣ 성모 (첫소리: ${escapeHtml(parsed.initial || '영성모')})</span>
+              ${statusBadgeHtml(diag.initialFeedback.status, diag.initialFeedback.score)}
+            </div>
+            <div style="font-size:12.5px; color:var(--text-main);">${escapeHtml(diag.initialFeedback.detail)}</div>
+          </div>
+
+          <div class="diag-card ${diag.finalFeedback.status}">
+            <div class="diag-head">
+              <span>2️⃣ 개음·운모 (모음·받침: ${escapeHtml((parsed.medial || '') + (parsed.final || '') || '단독')})</span>
+              ${statusBadgeHtml(diag.finalFeedback.status, diag.finalFeedback.score)}
+            </div>
+            <div style="font-size:12.5px; color:var(--text-main);">${escapeHtml(diag.finalFeedback.detail)}</div>
+          </div>
+
+          <div class="diag-card ${diag.toneFeedback.status}">
+            <div class="diag-head">
+              <span>3️⃣ 성조 (제${parsed.toneNumber}성 ${escapeHtml(parsed.tone || 'ˉ')})</span>
+              ${statusBadgeHtml(diag.toneFeedback.status, diag.toneFeedback.score)}
+            </div>
+            <div style="font-size:12.5px; color:var(--text-main);">${escapeHtml(diag.toneFeedback.detail)}</div>
+          </div>
+        </div>
+
+        <div style="margin-top:12px; padding:12px; background:#eef2ff; border-radius:12px; font-size:12.5px;">
+          <div style="font-weight:800; color:var(--primary-dark); margin-bottom:4px;">👄 입모양·혀 위치 핵심 가이드</div>
+          <div>${escapeHtml(diag.mouthCoaching)}</div>
+          <div style="margin-top:6px; font-weight:700; color:var(--primary);">💬 ${escapeHtml(diag.oneLineSummary)}</div>
+        </div>
+      </section>
+    `
+        : ''
+    }
+  `;
+}
+
+// ============================================================================
+// 설정 모달 (Gemini API 키 입력 제거 -> PWA 앱 설치 안내 & 진도 백업/복원)
+// ============================================================================
+function openSettingsModal() {
+  const modal = document.getElementById('settingsModal');
+  const box = document.getElementById('settingsContent');
+  const knownCount = getKnownHanziCount();
+
+  box.innerHTML = `
+    <div style="background:var(--surface-soft); padding:13px 14px; border-radius:14px; font-size:12.5px; color:var(--text-sub); margin-bottom:14px;">
+      <strong style="color:var(--text-main);">📱 스마트폰 홈 화면에 앱으로 설치하기 (무료 PWA)</strong>
+      <ul style="margin:6px 0 0; padding-left:18px; line-height:1.55;">
+        <li><strong>iPhone (Safari):</strong> 하단 공유 버튼(⬆️) → <em>"홈 화면에 추가"</em></li>
+        <li><strong>Android (Chrome):</strong> 우측 상단 메뉴(⋮) → <em>"앱 설치"</em> 또는 <em>"홈 화면에 추가"</em></li>
+      </ul>
+    </div>
+
+    <div style="background:#eef2ff; padding:13px 14px; border-radius:14px; font-size:12.5px; color:var(--text-main); margin-bottom:14px;">
+      <strong>💾 내 학습 진도 백업 · 기기 이동</strong>
+      <div style="font-size:11.5px; color:var(--text-sub); margin-top:3px;">
+        현재 주음 ${appState.masteredZhuyin.length}/37자 · 한자 ${knownCount}자 암기 기록을 파일로 저장하거나 다른 기기에서 불러올 수 있습니다.
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px;">
+        <button type="button" class="soft-btn" style="background:#fff;" data-action="export-backup">⬇️ 백업 파일 저장</button>
+        <label class="soft-btn" style="background:#fff; text-align:center; display:inline-block;">
+          ⬆️ 백업 불러오기
+          <input type="file" id="importBackupInput" accept="application/json" style="display:none;" />
+        </label>
+      </div>
+    </div>
+
+    <button type="button" class="soft-btn" style="width:100%; color:var(--rose);" data-action="reset-progress">
+      🗑️ 학습 기록 초기화
+    </button>
+  `;
+
+  modal.classList.remove('hidden');
+
+  const importInput = document.getElementById('importBackupInput');
+  if (importInput) {
+    importInput.onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === 'object') {
+          localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify({ ...appState, ...parsed }));
+          showToast('✅ 학습 기록을 성공적으로 복원했습니다!');
+          setTimeout(() => window.location.reload(), 500);
+        }
+      } catch {
+        showToast('⚠️ 올바른 백업 JSON 파일이 아닙니다.');
+      }
+    };
+  }
+}
+
+// ============================================================================
+// Feature 1·2·3: 상형그림 · 레고분해 · 스토리 공식 · 형제한자 마인드맵 모달
+// ============================================================================
+function openEtymologyModal(hanziId) {
+  const item = getHanziById(hanziId);
+  if (!item) return;
+
+  const etym = HANZI_ETYMOLOGY[item.trad];
+  // [ctype, radBase, radVar, radIcon, radKor, compCh, compZy, compHun, story]
+  const ctype = etym ? etym[0] : '한자';
+  const radBase = etym ? etym[1] : '';
+  const radVar = etym ? etym[2] : '';
+  const radIcon = etym ? etym[3] : '💡';
+  const radKor = etym ? etym[4] : '';
+  const compCh = etym ? etym[5] : '';
+  const compZy = etym ? etym[6] : '';
+  const compHun = etym ? etym[7] : '';
+  const story = etym ? etym[8] : `${item.korHunEum} (${item.meaning})`;
+
+  const sceneObj = getCharacterVisualScene(item.trad);
+
+  // 소리/핵심 부품 공유 형제 한자 가족 (본인이 뿌리 부품인 경우 포함)
+  const phonKey = compCh && PHONETIC_FAMILIES[compCh] ? compCh : PHONETIC_FAMILIES[item.trad] ? item.trad : '';
+  const phonSiblingIds = phonKey ? PHONETIC_FAMILIES[phonKey] || [] : [];
+  const phonSiblings = phonSiblingIds.map((id) => getHanziById(id)).filter(Boolean);
+
+  // 같은 그림 부수를 공유하는 초등 필수 한자 가족
+  const radSiblingIds = radBase ? RADICAL_FAMILIES[radBase] || [] : [];
+  const radSiblings = radSiblingIds.map((id) => getHanziById(id)).filter(Boolean).slice(0, 12);
+
+  const compEntry = compCh
+    ? getAllHanzi().find((h) => h.trad === compCh) || null
+    : null;
+
+  const modal = document.getElementById('etymologyModal');
+  const body = document.getElementById('etymologyModalBody');
+
+  body.innerHTML = `
+    <div class="sheet-header">
+      <div>
+        <span class="badge primary">${escapeHtml(ctype)}문자 · 초등 ${item.level}학년 (#${item.id})</span>
+        <h3 style="margin-top:6px;">
+          <span class="zh-font" style="color:var(--primary); font-size:26px;">${escapeHtml(item.trad)}</span>
+          <span class="zh-font" style="font-size:15px; color:var(--rose);">${escapeHtml(item.zhuyin)}</span>
+          — ${escapeHtml(item.korHunEum)}
+        </h3>
+      </div>
+      <button class="close-btn" data-close="etymologyModal" type="button">✕</button>
+    </div>
+
+    <!-- Feature 1: 2,500자 전 범위 컬러 SVG 그림 ↔ 한자 겹쳐보기 -->
+    <div style="font-size:12.5px; font-weight:800; color:#92400e; margin-bottom:6px;">
+      🎨 [Feature 1] 시각 이미지 ↔ 한자 겹쳐보기 (${escapeHtml(sceneObj.title)})
+    </div>
+    <div class="picto-compare-stage">
+      <div style="text-align:center;">
+        <div class="picto-preview-box">
+          <svg viewBox="0 0 100 100" width="84" height="84">${sceneObj.cardSvg}</svg>
+        </div>
+        <div style="font-size:10.5px; color:var(--text-sub); margin-top:4px;">시각 이미지</div>
+      </div>
+      <div style="font-size:18px; font-weight:900; color:var(--amber);">➔</div>
+      <div style="text-align:center;">
+        <div class="picto-preview-box">
+          <svg viewBox="0 0 100 100" width="84" height="84" style="position:absolute; inset:6px;">${sceneObj.padSvg}</svg>
+          <span class="zh-font" style="position:relative; font-size:56px; font-weight:900; color:#1e1b4b;">${escapeHtml(item.trad)}</span>
+        </div>
+        <div style="font-size:10.5px; color:var(--primary-dark); font-weight:800; margin-top:4px;">그림 위 겹친 한자</div>
+      </div>
+    </div>
+
+    <!-- Feature 2 & 3: 그림 뜻부수 + 주음 소리부품 레고 블록 분해 & 스토리 공식 -->
+    <div style="font-size:12.5px; font-weight:800; color:var(--primary-dark); margin-bottom:6px;">
+      🧩 [Feature 2·3] 레고 블록 조립 공식 & 연상 스토리
+    </div>
+    <div class="lego-equation">
+      <div class="lego-block meaning-block">
+        <div style="font-size:18px;">${escapeHtml(radIcon)}</div>
+        <div class="b-char">${escapeHtml(radVar || item.trad)}</div>
+        <div class="b-role">뜻 뿌리 (${escapeHtml(radKor)})</div>
+      </div>
+      ${
+        compCh
+          ? `
+        <div style="font-size:18px; font-weight:900; color:var(--text-muted);">➕</div>
+        <button type="button" class="lego-block sound-block"
+                ${compEntry ? `data-action="etym-jump-hanzi" data-id="${compEntry.id}"` : ''}>
+          <div style="font-size:13px; font-weight:900; color:#1d4ed8;" class="zh-font">${escapeHtml(compZy || '핵심부품')}</div>
+          <div class="b-char">${escapeHtml(compCh)}</div>
+          <div class="b-role">소리·형태 블록 (${escapeHtml(compHun || compCh)})</div>
+        </button>`
+          : ''
+      }
+      <div style="font-size:18px; font-weight:900; color:var(--text-muted);">＝</div>
+      <div class="lego-block" style="border-color:var(--primary); background:#eef2ff;">
+        <div style="font-size:13px; font-weight:900; color:var(--rose);" class="zh-font">${escapeHtml(item.zhuyin)}</div>
+        <div class="b-char" style="color:var(--primary-dark);">${escapeHtml(item.trad)}</div>
+        <div class="b-role">${escapeHtml(item.korHunEum)}</div>
+      </div>
+    </div>
+
+    <div style="background:#eef2ff; border-left:4px solid var(--primary); padding:10px 12px; border-radius:10px; font-size:13px; font-weight:700; color:var(--text-main); margin-bottom:14px;">
+      💡 ${escapeHtml(story)}
+    </div>
+
+    ${
+      phonSiblings.length >= 2
+        ? `
+      <!-- Feature 2-A: 같은 소리/핵심 부품 공유 형제 한자 마인드맵 -->
+      <div style="margin-bottom:14px;">
+        <div style="font-size:12.5px; font-weight:800; color:#1d4ed8;">
+          🔗 고구마 줄기 암기! [${escapeHtml(phonKey)}] 블록이 들어간 형제 한자 (${phonSiblings.length}자)
+        </div>
+        <div style="font-size:11px; color:var(--text-sub); margin-top:2px;">
+          글자를 누르면 바로 해당 한자의 따라쓰기 화면으로 이동해 한 묶음으로 외울 수 있습니다.
+        </div>
+        <div class="sibling-mindmap-grid">
+          ${phonSiblings
+            .map((sh) => {
+              const shEtym = HANZI_ETYMOLOGY[sh.trad];
+              const shIcon = shEtym ? shEtym[3] : '';
+              return `
+                <button type="button" class="sibling-node ${sh.id === item.id ? 'current-char' : ''}"
+                        data-action="etym-jump-hanzi" data-id="${sh.id}">
+                  <div style="font-size:10px;">${escapeHtml(shIcon)} #${sh.id}</div>
+                  <div class="s-hz">${escapeHtml(sh.trad)}</div>
+                  <div class="s-zy">${escapeHtml(sh.zhuyin)}</div>
+                  <div class="s-kr">${escapeHtml(sh.korHunEum)}</div>
+                </button>`;
+            })
+            .join('')}
+        </div>
+      </div>`
+        : ''
+    }
+
+    ${
+      radSiblings.length >= 2
+        ? `
+      <!-- Feature 2-B: 같은 그림 부수 공유 한자 가족 -->
+      <div>
+        <div style="font-size:12.5px; font-weight:800; color:#047857;">
+          ${escapeHtml(radIcon)} 같은 그림 부수 [${escapeHtml(radVar)} · ${escapeHtml(radKor)}] 가족 한자
+        </div>
+        <div class="sibling-mindmap-grid">
+          ${radSiblings
+            .map(
+              (rh) => `
+              <button type="button" class="sibling-node ${rh.id === item.id ? 'current-char' : ''}"
+                      data-action="etym-jump-hanzi" data-id="${rh.id}">
+                <div style="font-size:10px; color:var(--text-muted);">#${rh.id}</div>
+                <div class="s-hz">${escapeHtml(rh.trad)}</div>
+                <div class="s-zy">${escapeHtml(rh.zhuyin)}</div>
+                <div class="s-kr">${escapeHtml(rh.korHunEum)}</div>
+              </button>`
+            )
+            .join('')}
+        </div>
+      </div>`
+        : ''
+    }
+  `;
+
+  modal.classList.remove('hidden');
+}
+
+// ============================================================================
+// 터치 따라쓰기 캔버스 마운트 연동
+// ============================================================================
+function mountTracePadIfNeeded() {
+  const holder = document.getElementById('activeTraceHolder');
+  if (!holder) return;
+
+  const kind = holder.dataset.traceKind;
+  const char = holder.dataset.traceChar;
+  const strokes = Number(holder.dataset.traceStrokes || 1);
+  const showGhost = holder.dataset.traceGhost === 'true';
+  const showPictogram = holder.dataset.tracePicto === 'true';
+
+  activeTracePad = new StrokeTracePad({
+    container: holder,
+    char,
+    expectedStrokes: strokes,
+    showGhost,
+    showHintMarker: showGhost,
+    showPictogram,
+    onProgress: ({ current, total, completed, hasVectorOrder, steps, hint }) => {
+      // 상단 필순 스텝 칩 실시간 하이라이트 동기화 (벡터 획수와 상단 칩 개수 자동 일치)
+      const stepBar = document.getElementById('topStrokeStepBar');
+      if (stepBar) {
+        let chips = stepBar.querySelectorAll('.stroke-step-chip');
+        if (kind === 'hanzi' && total > 0 && chips.length !== total) {
+          stepBar.innerHTML =
+            '<span style="font-size:11px; font-weight:800; color:var(--primary-dark); flex-shrink:0;">✍️ 필순:</span>' +
+            Array.from({ length: total })
+              .map(
+                (_, idx) =>
+                  `<button type="button" class="stroke-step-chip" data-action="preview-stroke-step" data-idx="${idx}">${idx + 1}획</button>`
+              )
+              .join('');
+          chips = stepBar.querySelectorAll('.stroke-step-chip');
+        }
+        chips.forEach((chip, idx) => {
+          chip.classList.toggle('done', completed || idx < current);
+          chip.classList.toggle('current', !completed && idx === current);
+        });
+        const activeChip = stepBar.querySelector('.stroke-step-chip.current');
+        if (activeChip) {
+          activeChip.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
+      }
+
+      const label = document.getElementById('traceStatusLabel');
+      if (!label) return;
+      if (hint) {
+        label.textContent = hint;
+      } else if (completed) {
+        label.textContent = `🎉 ${total}획 모두 정확한 순서로 완성했습니다!`;
+      } else if (hasVectorOrder) {
+        const stepGuide = steps && steps[current] ? steps[current] : `${current + 1} / ${total}획 차례`;
+        label.textContent = showGhost
+          ? `✏️ ${stepGuide}`
+          : `📝 ${current + 1} / ${total}획 — 기억을 떠올려 순서대로 써보세요!`;
+      }
+    },
+    onComplete: () => {
+      if (kind === 'hanzi') {
+        ui.writeStreak += 1;
+        markStudiedToday(`hz:${holder.dataset.traceId}`);
+        speakMandarin(char, { rate: 0.85 });
+        if (ui.hanziBlindTest && !ui.hanziRevealed) {
+          ui.hanziRevealed = true;
+          // 상단 가려진 한자 즉시 공개
+          const mainCharEl = document.querySelector('.split-top-half .tw-hanzi-main');
+          if (mainCharEl) {
+            mainCharEl.textContent = char;
+            mainCharEl.style.opacity = '1';
+          }
+        }
+        persistState();
+        showToast(`🎉 '${char}' 획순 완성! (암기완료 & 다음 버튼을 눌러보세요)`);
+      } else {
+        markStudiedToday(`zy:${char}`);
+        speakMandarin(char, { rate: 0.85, isIsolatedSymbol: true });
+        if (ui.zhuyinBlindTest && !ui.zhuyinRevealed) {
+          ui.zhuyinRevealed = true;
+          const mainCharEl = document.querySelector('.split-top-half .tw-hanzi-main');
+          if (mainCharEl) {
+            mainCharEl.textContent = char;
+            mainCharEl.style.opacity = '1';
+          }
+        }
+        persistState();
+        showToast(`🎉 주음 '${char}' 따라쓰기 완성!`);
+      }
+    },
+    onMistake: () => {
+      if (kind === 'hanzi' && ui.hanziBlindTest) {
+        ui.writeStreak = 0;
+      }
+    }
+  });
+}
+
+// ============================================================================
+// 메인 렌더 및 이벤트 처리
+// ============================================================================
+function render() {
+  destroyActiveTracePad();
+  updateHeaderSummary();
+
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === ui.activeTab);
+  });
+
+  const isSplitScreen =
+    (ui.activeTab === 'hanzi' && ui.hanziMode === 'trace') ||
+    (ui.activeTab === 'zhuyin' && ui.zhuyinMode === 'trace');
+
+  const main = document.getElementById('mainContent');
+  main.classList.toggle('split-mode', isSplitScreen);
+
+  if (ui.activeTab === 'dashboard') main.innerHTML = renderDashboard();
+  else if (ui.activeTab === 'zhuyin') main.innerHTML = renderZhuyinTab();
+  else if (ui.activeTab === 'hanzi') main.innerHTML = renderHanziTab();
+  else if (ui.activeTab === 'dict') main.innerHTML = renderDictTab();
+  else if (ui.activeTab === 'coach') main.innerHTML = renderCoachTab();
+
+  mountTracePadIfNeeded();
+  mountDictTabInteractive();
+}
+
+function redrawHwStrokesOnCanvas(canvas) {
+  if (!canvas) return;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const size = Math.max(180, Math.floor(Math.min(rect.width, rect.height)));
+  const dpr = window.devicePixelRatio || 1;
+  ui.hwCanvasSize = size;
+  canvas.width = size * dpr;
+  canvas.height = size * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, size, size);
+
+  ctx.strokeStyle = '#1e1b4b';
+  ctx.lineWidth = Math.max(8, size * 0.042);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const poly of ui.hwStrokes) {
+    if (!poly.length) continue;
+    ctx.beginPath();
+    ctx.moveTo(poly[0].x, poly[0].y);
+    if (poly.length === 1) {
+      ctx.lineTo(poly[0].x + 0.5, poly[0].y + 0.5);
+    } else {
+      for (let i = 1; i < poly.length; i++) {
+        ctx.lineTo(poly[i].x, poly[i].y);
+      }
+    }
+    ctx.stroke();
+  }
+}
+
+function refreshHwRecognition() {
+  if (!ui.hwStrokes.length) {
+    ui.hwCandidates = [];
+    ui.hwPickedChar = '';
+    return;
+  }
+  ui.hwCandidates = recognizeHandwrittenChar(ui.hwStrokes, ui.hwCanvasSize, {
+    targetScope: ui.hwScope,
+    topK: 10
+  });
+  ui.hwPickedChar = ui.hwCandidates[0]?.char || '';
+}
+
+function mountDictTabInteractive() {
+  if (ui.activeTab !== 'dict') return;
+
+  // 방안 A: 실시간 텍스트 입력 이벤트 (포커스 유지한 채 결과만 즉시 갱신)
+  const searchInput = document.getElementById('dictSearchInput');
+  if (searchInput) {
+    searchInput.addEventListener('input', () => {
+      ui.dictQuery = searchInput.value;
+      const resBox = document.getElementById('dictResultsContainer');
+      if (resBox) {
+        resBox.innerHTML = renderDictResultsHtml(ui.dictQuery);
+      }
+    });
+  }
+
+  // 방안 B: 손글씨 필기 캔버스 포인터 이벤트
+  const hwCanvas = document.getElementById('dictHwCanvas');
+  if (hwCanvas) {
+    redrawHwStrokesOnCanvas(hwCanvas);
+
+    let drawing = false;
+    let curPoly = [];
+
+    const getPt = (e) => {
+      const r = hwCanvas.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+
+    hwCanvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      hwCanvas.setPointerCapture(e.pointerId);
+      drawing = true;
+      curPoly = [getPt(e)];
+      ui.hwStrokes.push(curPoly);
+      redrawHwStrokesOnCanvas(hwCanvas);
+    });
+
+    hwCanvas.addEventListener('pointermove', (e) => {
+      if (!drawing) return;
+      e.preventDefault();
+      const pt = getPt(e);
+      const prev = curPoly[curPoly.length - 1];
+      if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 2.2) {
+        curPoly.push(pt);
+        redrawHwStrokesOnCanvas(hwCanvas);
+      }
+    });
+
+    const endDraw = (e) => {
+      if (!drawing) return;
+      e.preventDefault();
+      drawing = false;
+      refreshHwRecognition();
+      render();
+    };
+
+    hwCanvas.addEventListener('pointerup', endDraw);
+    hwCanvas.addEventListener('pointercancel', endDraw);
+  }
+}
+
+async function handleToggleRecording() {
+  const target = getCurrentCoachTarget();
+
+  if (!ui.isRecording) {
+    try {
+      ui.lastDiagnosis = null;
+      speechListener.start();
+      await recorder.start((bars) => {
+        const container = document.getElementById('waveformBars');
+        if (!container) return;
+        const spans = container.querySelectorAll('span');
+        bars.forEach((h, idx) => {
+          if (spans[idx]) spans[idx].style.height = `${Math.max(6, Math.round((h / 100) * 34))}px`;
+        });
+      });
+      ui.isRecording = true;
+      render();
+    } catch (err) {
+      showToast(`⚠️ 마이크 실행 불가: ${err.message}`);
+    }
+    return;
+  }
+
+  try {
+    ui.isRecording = false;
+    ui.isAnalyzing = true;
+    render();
+
+    const [recResult, heardText] = await Promise.all([
+      recorder.stop(),
+      speechListener.stop()
+    ]);
+    ui.lastRecording = recResult;
+    markStudiedToday(`coach:${target.displayMain}`);
+    persistState();
+
+    if (hasActiveAiKey()) {
+      const result = await analyzePronunciationWithGemini({
+        base64Audio: recResult.base64,
+        mimeType: recResult.mimeType,
+        targetLabel: target.displayMain,
+        targetZhuyin: target.zhuyin,
+        meaning: target.meaning
+      });
+      ui.lastDiagnosis = result;
+    } else {
+      ui.lastDiagnosis = evaluateFreeSpeechFeedback({
+        recognizedText: heardText,
+        targetLabel: target.displayMain,
+        targetZhuyin: target.zhuyin,
+        lookupZhuyinByChar: (ch) => {
+          const hit = getAllHanzi().find((h) => h.trad === ch || h.simp === ch);
+          return hit ? hit.zhuyin : '';
+        }
+      });
+    }
+  } catch (err) {
+    showToast(`분석 오류: ${err.message}`);
+  } finally {
+    ui.isAnalyzing = false;
+    render();
+  }
+}
+
+function setupEvents() {
+  document.querySelector('.bottom-nav').addEventListener('click', (e) => {
+    const tabBtn = e.target.closest('.nav-tab');
+    if (!tabBtn) return;
+    if (ui.isRecording) recorder.cleanup();
+    ui.isRecording = false;
+    ui.activeTab = tabBtn.dataset.tab;
+    render();
+    document.getElementById('mainContent').scrollTop = 0;
+  });
+
+  document.getElementById('btnOpenSettings').addEventListener('click', () => {
+    openSettingsModal();
+  });
+
+  document.body.addEventListener('click', (e) => {
+    const closeBtn = e.target.closest('[data-close]');
+    if (closeBtn) {
+      document.getElementById(closeBtn.dataset.close)?.classList.add('hidden');
+      return;
+    }
+    if (e.target.classList.contains('modal-backdrop')) {
+      e.target.classList.add('hidden');
+    }
+  });
+
+  document.getElementById('addHanziForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const trad = String(fd.get('trad') || '').trim();
+    const simp = String(fd.get('simp') || '').trim() || trad;
+    const zhuyin = String(fd.get('zhuyin') || '').trim();
+    const meaning = String(fd.get('meaning') || '').trim();
+    const korHunEum = String(fd.get('korHunEum') || '').trim() || trad;
+    const strokes = Number(fd.get('strokes') || 8);
+    const word = String(fd.get('word') || '').trim() || trad;
+    const wordMeaning = String(fd.get('wordMeaning') || '').trim() || meaning;
+
+    if (!trad || !zhuyin || !meaning) return;
+
+    const nextId = getAllHanzi().reduce((max, item) => Math.max(max, item.id), 2500) + 1;
+    appState.customHanzi.push({
+      id: nextId,
+      trad,
+      simp,
+      zhuyin,
+      pinyin: '',
+      korHunEum,
+      meaning,
+      strokes,
+      word,
+      wordZhuyin: zhuyin,
+      wordMeaning,
+      level: 6,
+      isCustom: true
+    });
+    invalidateHanziCache();
+    persistState();
+    e.target.reset();
+    document.getElementById('addHanziModal').classList.add('hidden');
+    showToast(`➕ '${trad}' (${zhuyin}) 한자가 추가되었습니다!`);
+    render();
+  });
+
+  document.body.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+
+    switch (action) {
+      case 'set-goal': {
+        const pickedGoal = Number(btn.dataset.goal);
+        const alreadySelected = appState.targetGoal === pickedGoal;
+        appState.targetGoal = pickedGoal;
+        ui.hanziLevelFilter = 'goal';
+        ui.hanziGridPage = 0;
+        ui.hanziDeckIds = [];
+        persistState();
+
+        if (alreadySelected) {
+          ui.activeTab = 'hanzi';
+          ui.hanziMode = 'grid';
+          showToast(`📖 목표 ${pickedGoal}자(#1~#${pickedGoal}) 바둑판으로 이동합니다.`);
+        } else {
+          showToast(`🎯 목표 ${pickedGoal}자(#1~#${pickedGoal})가 설정되었습니다! 한 번 더 누르면 바로 학습합니다.`);
+        }
+        render();
+        break;
+      }
+      case 'open-goal-hanzi': {
+        ui.hanziLevelFilter = 'goal';
+        ui.hanziGridPage = 0;
+        ui.hanziMode = 'grid';
+        ui.activeTab = 'hanzi';
+        render();
+        break;
+      }
+      case 'goto-tab': {
+        ui.activeTab = btn.dataset.tab;
+        render();
+        break;
+      }
+      case 'quick-hanzi-shuffle': {
+        ui.hanziLevelFilter = 'goal';
+        ui.activeTab = 'hanzi';
+        syncHanziDeck({ shuffle: true });
+        ui.hanziMode = 'trace';
+        showToast(`🔀 목표 ${appState.targetGoal}자를 무작위로 섞었습니다! 순서대로 써보세요.`);
+        render();
+        break;
+      }
+      case 'open-add-hanzi': {
+        document.getElementById('addHanziModal').classList.remove('hidden');
+        break;
+      }
+
+      // === 주음부호 바둑판 & 50:50 따라쓰기 액션 ===
+      case 'zhuyin-mode': {
+        ui.zhuyinMode = btn.dataset.mode;
+        if (ui.zhuyinMode === 'quiz' && !ui.zhuyinQuiz) {
+          ui.zhuyinQuiz = generateZhuyinQuizQuestion();
+        }
+        render();
+        break;
+      }
+      case 'zhuyin-group': {
+        ui.zhuyinGroup = btn.dataset.group;
+        render();
+        break;
+      }
+      case 'select-zhuyin-tile': {
+        const sym = btn.dataset.symbol;
+        syncZhuyinDeck({ shuffle: false, focusSymbol: sym });
+        ui.zhuyinMode = 'trace';
+        speakMandarin(sym, { rate: 0.85, isIsolatedSymbol: true });
+        render();
+        break;
+      }
+      case 'start-zhuyin-seq': {
+        syncZhuyinDeck({ shuffle: false });
+        ui.zhuyinBlindTest = false;
+        ui.zhuyinMode = 'trace';
+        render();
+        break;
+      }
+      case 'start-zhuyin-shuffle': {
+        syncZhuyinDeck({ shuffle: true });
+        ui.zhuyinMode = 'trace';
+        showToast('🔀 주음부호 순서를 무작위로 섞었습니다!');
+        render();
+        break;
+      }
+      case 'zhuyin-back-grid': {
+        ui.zhuyinMode = 'chart';
+        render();
+        break;
+      }
+      case 'zhuyin-toggle-shuffle': {
+        const currentSym = ui.zhuyinDeck[ui.zhuyinDeckPos];
+        syncZhuyinDeck({ shuffle: !ui.zhuyinShuffled, focusSymbol: ui.zhuyinShuffled ? currentSym : null });
+        showToast(ui.zhuyinShuffled ? '🔀 무작위 셔플 모드로 전환!' : '🔢 원래 순서 모드로 전환!');
+        render();
+        break;
+      }
+      case 'zhuyin-reshuffle': {
+        syncZhuyinDeck({ shuffle: true });
+        showToast('🔄 주음부호를 새로 섞었습니다!');
+        render();
+        break;
+      }
+      case 'zhuyin-toggle-blind': {
+        ui.zhuyinBlindTest = !ui.zhuyinBlindTest;
+        ui.zhuyinRevealed = false;
+        showToast(ui.zhuyinBlindTest ? '📝 백지 테스트 모드: 소리만 듣고 써보세요!' : '👁️ 따라쓰기 모드: 연한 모양을 따라 쓰세요');
+        render();
+        break;
+      }
+      case 'zhuyin-prev': {
+        ui.zhuyinDeckPos = (ui.zhuyinDeckPos - 1 + ui.zhuyinDeck.length) % ui.zhuyinDeck.length;
+        ui.zhuyinRevealed = false;
+        render();
+        speakMandarin(ui.zhuyinDeck[ui.zhuyinDeckPos], { rate: 0.85, isIsolatedSymbol: true });
+        break;
+      }
+      case 'zhuyin-next': {
+        ui.zhuyinDeckPos = (ui.zhuyinDeckPos + 1) % ui.zhuyinDeck.length;
+        ui.zhuyinRevealed = false;
+        render();
+        speakMandarin(ui.zhuyinDeck[ui.zhuyinDeckPos], { rate: 0.85, isIsolatedSymbol: true });
+        break;
+      }
+      case 'zhuyin-master-next': {
+        const sym = btn.dataset.symbol;
+        if (!appState.masteredZhuyin.includes(sym)) {
+          appState.masteredZhuyin.push(sym);
+        }
+        markStudiedToday(`zy:${sym}`);
+        persistState();
+        showToast(`✅ '${sym}' 암기 완료! (${appState.masteredZhuyin.length}/37)`);
+        ui.zhuyinDeckPos = (ui.zhuyinDeckPos + 1) % ui.zhuyinDeck.length;
+        ui.zhuyinRevealed = false;
+        render();
+        speakMandarin(ui.zhuyinDeck[ui.zhuyinDeckPos], { rate: 0.85, isIsolatedSymbol: true });
+        break;
+      }
+
+      // === 공통 발음·상세 모달 ===
+      case 'open-symbol': {
+        if (btn.dataset.symbol) openSymbolDetailModal(btn.dataset.symbol);
+        break;
+      }
+      case 'speak-symbol': {
+        speakMandarin(btn.dataset.symbol, { rate: 0.85, isIsolatedSymbol: true });
+        break;
+      }
+      case 'speak-symbol-slow': {
+        speakMandarin(btn.dataset.symbol, { rate: 0.5, isIsolatedSymbol: true });
+        break;
+      }
+      case 'speak-hanzi': {
+        speakMandarin(btn.dataset.text, { rate: 0.85 });
+        break;
+      }
+      case 'speak-hanzi-slow': {
+        speakMandarin(btn.dataset.text, { rate: 0.52 });
+        break;
+      }
+      case 'toggle-master-zhuyin': {
+        const sym = btn.dataset.symbol;
+        const idx = appState.masteredZhuyin.indexOf(sym);
+        if (idx >= 0) appState.masteredZhuyin.splice(idx, 1);
+        else appState.masteredZhuyin.push(sym);
+        persistState();
+        openSymbolDetailModal(sym);
+        render();
+        break;
+      }
+      case 'answer-zhuyin-quiz': {
+        if (!ui.zhuyinQuiz || ui.zhuyinQuiz.answered) return;
+        const chosen = btn.dataset.symbol;
+        ui.zhuyinQuiz.answered = chosen;
+        speakMandarin(ui.zhuyinQuiz.target.symbol, { rate: 0.85, isIsolatedSymbol: true });
+        if (chosen === ui.zhuyinQuiz.target.symbol) {
+          if (!appState.masteredZhuyin.includes(chosen)) appState.masteredZhuyin.push(chosen);
+          markStudiedToday(`zy:${chosen}`);
+          persistState();
+        }
+        render();
+        break;
+      }
+      case 'next-zhuyin-quiz': {
+        ui.zhuyinQuiz = generateZhuyinQuizQuestion();
+        render();
+        break;
+      }
+      case 'coach-this-symbol': {
+        const sym = btn.dataset.symbol;
+        const idx = ZHUYIN_SYMBOLS.findIndex((s) => s.symbol === sym);
+        document.getElementById('symbolModal').classList.add('hidden');
+        ui.coachCategory = 'zhuyin';
+        ui.coachIndex = idx >= 0 ? idx : 0;
+        ui.lastDiagnosis = null;
+        ui.activeTab = 'coach';
+        render();
+        break;
+      }
+
+      // === 기초 한자 바둑판 -> 상·하 50:50 따라쓰기 & 셔플 액션 ===
+      case 'hanzi-mode': {
+        ui.hanziMode = btn.dataset.mode;
+        if (ui.hanziMode === 'spellquiz') {
+          ui.spellQuiz = buildSpellQuiz(getFilteredHanziList());
+        }
+        render();
+        break;
+      }
+      case 'hanzi-lv': {
+        ui.hanziLevelFilter = btn.dataset.lv;
+        ui.hanziGridPage = 0;
+        ui.hanziDeckIds = [];
+        ui.spellQuiz = null;
+        render();
+        break;
+      }
+      case 'hanzi-init': {
+        ui.hanziInitialFilter = btn.dataset.init;
+        ui.hanziGridPage = 0;
+        ui.hanziDeckIds = [];
+        ui.spellQuiz = null;
+        render();
+        break;
+      }
+      case 'hanzi-grid-page': {
+        ui.hanziGridPage = Number(btn.dataset.page);
+        render();
+        document.getElementById('mainContent').scrollTop = 0;
+        break;
+      }
+      case 'select-hanzi-tile': {
+        const id = Number(btn.dataset.id);
+        syncHanziDeck({ shuffle: false, focusId: id });
+        ui.hanziMode = 'trace';
+        const target = getHanziById(id);
+        if (target) speakMandarin(target.trad, { rate: 0.85 });
+        render();
+        break;
+      }
+      case 'start-hanzi-seq': {
+        syncHanziDeck({ shuffle: false });
+        ui.hanziBlindTest = false;
+        ui.hanziMode = 'trace';
+        render();
+        break;
+      }
+      case 'start-hanzi-shuffle': {
+        syncHanziDeck({ shuffle: true });
+        ui.hanziMode = 'trace';
+        showToast(`🔀 ${ui.hanziDeckIds.length}자를 무작위로 섞었습니다! 테스트해보세요.`);
+        render();
+        break;
+      }
+      case 'hanzi-back-grid': {
+        const curId = ui.hanziDeckIds[ui.hanziDeckPos];
+        const list = getFilteredHanziList();
+        const posInList = list.findIndex((h) => h.id === curId);
+        if (posInList >= 0) {
+          ui.hanziGridPage = Math.floor(posInList / HANZI_PAGE_SIZE);
+        }
+        ui.hanziMode = 'grid';
+        render();
+        break;
+      }
+      case 'hanzi-toggle-shuffle': {
+        const curId = ui.hanziDeckIds[ui.hanziDeckPos];
+        syncHanziDeck({ shuffle: !ui.hanziShuffled, focusId: ui.hanziShuffled ? curId : null });
+        showToast(ui.hanziShuffled ? '🔀 무작위 셔플 모드 ON!' : '🔢 번호 순서대로 외우기 모드 ON!');
+        render();
+        break;
+      }
+      case 'hanzi-reshuffle': {
+        syncHanziDeck({ shuffle: true });
+        ui.writeStreak = 0;
+        showToast('🔄 한자 순서를 새로 무작위 셔플했습니다!');
+        render();
+        break;
+      }
+      case 'hanzi-toggle-blind': {
+        ui.hanziBlindTest = !ui.hanziBlindTest;
+        ui.hanziRevealed = false;
+        showToast(
+          ui.hanziBlindTest
+            ? '📝 백지 테스트 ON: 주음과 뜻만 보고 한자를 직접 써보세요!'
+            : '👁️ 밑그림 ON: 약한 모양을 보며 획 순서대로 따라 쓰세요'
+        );
+        render();
+        break;
+      }
+      case 'hanzi-prev': {
+        ui.hanziDeckPos = (ui.hanziDeckPos - 1 + ui.hanziDeckIds.length) % ui.hanziDeckIds.length;
+        ui.hanziRevealed = false;
+        render();
+        const cur = getHanziById(ui.hanziDeckIds[ui.hanziDeckPos]);
+        if (cur && !ui.hanziBlindTest) speakMandarin(cur.trad, { rate: 0.85 });
+        break;
+      }
+      case 'hanzi-next': {
+        ui.hanziDeckPos = (ui.hanziDeckPos + 1) % ui.hanziDeckIds.length;
+        ui.hanziRevealed = false;
+        render();
+        const cur = getHanziById(ui.hanziDeckIds[ui.hanziDeckPos]);
+        if (cur && !ui.hanziBlindTest) speakMandarin(cur.trad, { rate: 0.85 });
+        break;
+      }
+      case 'hanzi-master-next': {
+        const id = Number(btn.dataset.id);
+        const wasKnown = appState.hanziStatus[id] === 'known';
+        appState.hanziStatus[id] = 'known';
+        markStudiedToday(`hz:${id}`);
+        persistState();
+        const knownNow = getKnownHanziCount();
+        if (!wasKnown) {
+          showToast(`🎯 암기 완료! 누적 ${knownNow}자 / 목표 ${appState.targetGoal}자`);
+        }
+        ui.hanziDeckPos = (ui.hanziDeckPos + 1) % ui.hanziDeckIds.length;
+        ui.hanziRevealed = false;
+        render();
+        const cur = getHanziById(ui.hanziDeckIds[ui.hanziDeckPos]);
+        if (cur && !ui.hanziBlindTest) speakMandarin(cur.trad, { rate: 0.85 });
+        break;
+      }
+
+      // === 쓰기 패드 & 상형·레고 마인드맵 도구 버튼 ===
+      case 'open-etymology-modal': {
+        openEtymologyModal(Number(btn.dataset.id));
+        break;
+      }
+      case 'etym-jump-hanzi': {
+        const targetId = Number(btn.dataset.id);
+        document.getElementById('etymologyModal').classList.add('hidden');
+        ui.hanziLevelFilter = 'all';
+        ui.hanziInitialFilter = 'all';
+        syncHanziDeck({ shuffle: false, focusId: targetId });
+        ui.hanziMode = 'trace';
+        ui.activeTab = 'hanzi';
+        const targetItem = getHanziById(targetId);
+        if (targetItem) speakMandarin(targetItem.trad, { rate: 0.85 });
+        render();
+        break;
+      }
+      case 'toggle-picto-overlay': {
+        ui.showPictogramOverlay = !ui.showPictogramOverlay;
+        if (activeTracePad) {
+          activeTracePad.setOptions({ showPictogram: ui.showPictogramOverlay });
+        }
+        showToast(ui.showPictogramOverlay ? '🎨 상형그림 배경 겹쳐보기 ON!' : '상형그림 배경 숨김');
+        render();
+        break;
+      }
+      case 'open-pictogram-course': {
+        ui.hanziLevelFilter = 'pictogram';
+        ui.hanziInitialFilter = 'all';
+        ui.hanziGridPage = 0;
+        syncHanziDeck({ shuffle: false });
+        ui.hanziMode = 'trace';
+        ui.activeTab = 'hanzi';
+        const firstItem = getHanziById(ui.hanziDeckIds[0]);
+        if (firstItem) speakMandarin(firstItem.trad, { rate: 0.85 });
+        showToast('🎨 뿌리 상형문자 그림 겹쳐쓰기 코스를 시작합니다!');
+        render();
+        break;
+      }
+      case 'preview-stroke-step': {
+        const stepIdx = Number(btn.dataset.idx);
+        if (activeTracePad) activeTracePad.previewStrokeAt(stepIdx);
+        break;
+      }
+      case 'trace-demo': {
+        if (activeTracePad) activeTracePad.playStrokeOrderDemo();
+        break;
+      }
+      case 'trace-hint': {
+        if (activeTracePad) activeTracePad.pulseCurrentStrokeHint();
+        break;
+      }
+      case 'trace-clear': {
+        if (activeTracePad) activeTracePad.reset();
+        break;
+      }
+
+      // === 주음 조합 키보드 퀴즈 ===
+      case 'spell-key': {
+        if (!ui.spellQuiz || ui.spellQuiz.solved) return;
+        if (ui.spellQuiz.currentInput.length < 4) {
+          ui.spellQuiz.currentInput.push(btn.dataset.key);
+          ui.spellQuiz.wrongAttempt = false;
+          render();
+        }
+        break;
+      }
+      case 'spell-backspace': {
+        if (!ui.spellQuiz || ui.spellQuiz.solved) return;
+        ui.spellQuiz.currentInput.pop();
+        ui.spellQuiz.wrongAttempt = false;
+        render();
+        break;
+      }
+      case 'check-spell-quiz': {
+        if (!ui.spellQuiz) return;
+        const given = ui.spellQuiz.currentInput.join('');
+        const expected = ui.spellQuiz.expectedSeq.join('');
+        if (given === expected) {
+          ui.spellQuiz.solved = true;
+          appState.hanziStatus[ui.spellQuiz.target.id] = 'known';
+          markStudiedToday(`hz:${ui.spellQuiz.target.id}`);
+          persistState();
+          speakMandarin(ui.spellQuiz.target.trad, { rate: 0.85 });
+          showToast(`🎉 정답! '${ui.spellQuiz.target.trad}' 암기 한자 수에 반영되었습니다.`);
+        } else {
+          ui.spellQuiz.wrongAttempt = true;
+        }
+        render();
+        break;
+      }
+      case 'next-spell-quiz': {
+        ui.spellQuiz = buildSpellQuiz(getFilteredHanziList());
+        render();
+        break;
+      }
+
+      // === 🔍 옥편·검색 탭 액션 (방안 A + 방안 B) ===
+      case 'dict-mode': {
+        ui.dictMode = btn.dataset.mode;
+        render();
+        break;
+      }
+      case 'dict-toggle-keypad': {
+        ui.showZhuyinKeypad = !ui.showZhuyinKeypad;
+        render();
+        break;
+      }
+      case 'dict-key': {
+        const k = btn.dataset.key;
+        if (k === '˙') {
+          ui.dictQuery = '˙' + ui.dictQuery.replace(/˙/g, '');
+        } else {
+          ui.dictQuery += k;
+        }
+        const inp = document.getElementById('dictSearchInput');
+        if (inp) inp.value = ui.dictQuery;
+        const box = document.getElementById('dictResultsContainer');
+        if (box) box.innerHTML = renderDictResultsHtml(ui.dictQuery);
+        break;
+      }
+      case 'dict-backspace': {
+        const arr = Array.from(ui.dictQuery);
+        arr.pop();
+        ui.dictQuery = arr.join('');
+        const inp = document.getElementById('dictSearchInput');
+        if (inp) inp.value = ui.dictQuery;
+        const box = document.getElementById('dictResultsContainer');
+        if (box) box.innerHTML = renderDictResultsHtml(ui.dictQuery);
+        break;
+      }
+      case 'dict-clear-query': {
+        ui.dictQuery = '';
+        const inp = document.getElementById('dictSearchInput');
+        if (inp) {
+          inp.value = '';
+          inp.focus();
+        }
+        const box = document.getElementById('dictResultsContainer');
+        if (box) box.innerHTML = renderDictResultsHtml('');
+        break;
+      }
+      case 'dict-quick-sample': {
+        ui.dictQuery = btn.dataset.q;
+        render();
+        break;
+      }
+      case 'hw-scope': {
+        ui.hwScope = btn.dataset.scope;
+        refreshHwRecognition();
+        render();
+        break;
+      }
+      case 'hw-undo': {
+        ui.hwStrokes.pop();
+        refreshHwRecognition();
+        render();
+        break;
+      }
+      case 'hw-clear': {
+        ui.hwStrokes = [];
+        ui.hwCandidates = [];
+        ui.hwPickedChar = '';
+        render();
+        break;
+      }
+      case 'pick-hw-cand': {
+        ui.hwPickedChar = btn.dataset.char;
+        const symCheck = getSymbolInfo(ui.hwPickedChar);
+        if (symCheck) {
+          speakMandarin(ui.hwPickedChar, { rate: 0.85, isIsolatedSymbol: true });
+        } else {
+          speakMandarin(ui.hwPickedChar, { rate: 0.85 });
+        }
+        const box = document.getElementById('dictResultsContainer');
+        if (box) box.innerHTML = renderDictResultsHtml(ui.hwPickedChar);
+        document.querySelectorAll('.hw-cand-btn').forEach((b) => {
+          b.classList.toggle('picked', b.dataset.char === ui.hwPickedChar);
+        });
+        break;
+      }
+      case 'dict-jump-trace': {
+        const id = Number(btn.dataset.id);
+        ui.hanziLevelFilter = 'all';
+        ui.hanziInitialFilter = 'all';
+        syncHanziDeck({ shuffle: false, focusId: id });
+        ui.hanziMode = 'trace';
+        ui.activeTab = 'hanzi';
+        const target = getHanziById(id);
+        if (target) speakMandarin(target.trad, { rate: 0.85 });
+        render();
+        break;
+      }
+
+      // === AI 발음 코치 ===
+      case 'coach-this-hanzi': {
+        const id = Number(btn.dataset.id);
+        const all = getAllHanzi();
+        const idx = all.findIndex((h) => h.id === id);
+        ui.coachCategory = 'hanzi';
+        ui.coachIndex = idx >= 0 ? idx : 0;
+        ui.lastDiagnosis = null;
+        ui.activeTab = 'coach';
+        render();
+        break;
+      }
+      case 'coach-cat': {
+        ui.coachCategory = btn.dataset.cat;
+        ui.coachIndex = 0;
+        ui.lastDiagnosis = null;
+        render();
+        break;
+      }
+      case 'coach-prev': {
+        const t = getCurrentCoachTarget();
+        ui.coachIndex = (ui.coachIndex - 1 + t.total) % t.total;
+        ui.lastDiagnosis = null;
+        render();
+        break;
+      }
+      case 'coach-next': {
+        const t = getCurrentCoachTarget();
+        ui.coachIndex = (ui.coachIndex + 1) % t.total;
+        ui.lastDiagnosis = null;
+        render();
+        break;
+      }
+      case 'toggle-record': {
+        handleToggleRecording();
+        break;
+      }
+      case 'play-my-audio': {
+        if (ui.lastRecording?.audioUrl) {
+          const audio = new Audio(ui.lastRecording.audioUrl);
+          audio.play();
+        }
+        break;
+      }
+      case 'run-demo-coach': {
+        const target = getCurrentCoachTarget();
+        ui.lastDiagnosis = buildSimulatedCoachFeedback({
+          targetLabel: target.displayMain,
+          targetZhuyin: target.zhuyin
+        });
+        render();
+        break;
+      }
+      case 'export-backup': {
+        const blob = new Blob([JSON.stringify(appState, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `zhuyin-hanzi-backup-${getTodayStr()}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('💾 학습 백업 파일이 다운로드되었습니다.');
+        break;
+      }
+      case 'reset-progress': {
+        if (confirm('암기한 주음부호 및 한자 기록을 모두 초기화할까요?')) {
+          localStorage.removeItem(STORAGE_STATE_KEY);
+          window.location.reload();
+        }
+        break;
+      }
+    }
+  });
+}
+
+async function init() {
+  setupEvents();
+  render();
+  await checkServerGeminiStatus();
+  updateHeaderSummary();
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+}
+
+init();

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4f46e5" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)" />
+  <rect x="44" y="44" width="424" height="424" rx="88" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="6" />
+  <text x="195" y="325" font-family="'Noto Sans TC', 'PingFang TC', sans-serif" font-size="220" font-weight="800" fill="#ffffff" text-anchor="middle">字</text>
+  <text x="372" y="185" font-family="'Noto Sans TC', 'PingFang TC', sans-serif" font-size="88" font-weight="700" fill="#fde047" text-anchor="middle">ㄅ</text>
+  <text x="372" y="280" font-family="'Noto Sans TC', 'PingFang TC', sans-serif" font-size="88" font-weight="700" fill="#fde047" text-anchor="middle">ㄆ</text>
+  <text x="372" y="375" font-family="'Noto Sans TC', 'PingFang TC', sans-serif" font-size="88" font-weight="700" fill="#fde047" text-anchor="middle">ㄇ</text>
+</svg>

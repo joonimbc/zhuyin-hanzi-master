@@ -1,0 +1,19 @@
+{
+  "name": "주음·한자 마스터 (ㄅㄆㄇㄈ & 초등 2500자)",
+  "short_name": "주음한자",
+  "description": "주음부호 37자 필순·연상 암기, 대만 초등 2500자 그림·레고 분해·따라쓰기, 무AI 주음·손글씨 옥편 앱",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f8fafc",
+  "theme_color": "#4f46e5",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

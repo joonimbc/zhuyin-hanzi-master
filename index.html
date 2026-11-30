@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#4f46e5" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="주음한자" />
+  <title>주음·한자 마스터 — ㄅㄆㄇㄈ & 초등 2500자</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon.svg" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 상단 앱 헤더 -->
+    <header class="top-bar">
+      <div class="brand-wrap">
+        <div class="brand-logo" aria-hidden="true">ㄅ</div>
+        <div>
+          <h1 class="brand-title">주음·한자 마스터</h1>
+          <p class="brand-sub" id="headerGoalSummary">목표 100자 중 0자 암기 완료</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btnOpenSettings" class="icon-btn" type="button" aria-label="앱 안내 및 설정">
+          <span>⚙️</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 메인 뷰 영역 -->
+    <main id="mainContent" class="main-content" tabindex="-1"></main>
+
+    <!-- 하단 모바일 탭 내비게이션 (5탭) -->
+    <nav class="bottom-nav" aria-label="주요 메뉴">
+      <button class="nav-tab active" data-tab="dashboard" type="button">
+        <span class="nav-icon">📊</span>
+        <span class="nav-label">숫자·목표</span>
+      </button>
+      <button class="nav-tab" data-tab="zhuyin" type="button">
+        <span class="nav-icon zh-font">ㄅㄆ</span>
+        <span class="nav-label">주음37</span>
+      </button>
+      <button class="nav-tab" data-tab="hanzi" type="button">
+        <span class="nav-icon zh-font">漢字</span>
+        <span class="nav-label">초등한자</span>
+      </button>
+      <button class="nav-tab" data-tab="dict" type="button">
+        <span class="nav-icon">🔍</span>
+        <span class="nav-label">옥편·검색</span>
+      </button>
+      <button class="nav-tab" data-tab="coach" type="button">
+        <span class="nav-icon">🎙️</span>
+        <span class="nav-label">발음연습</span>
+      </button>
+    </nav>
+
+    <!-- 주음부호 상세 바텀시트 모달 -->
+    <div id="symbolModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="symbolModalTitle">
+      <div class="bottom-sheet" id="symbolModalBody"></div>
+    </div>
+
+    <!-- 상형그림 · 레고분해 · 형제한자 마인드맵 바텀시트 모달 -->
+    <div id="etymologyModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="bottom-sheet" id="etymologyModalBody"></div>
+    </div>
+
+    <!-- 새 한자 추가 모달 (300자·500자 확장용) -->
+    <div id="addHanziModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="bottom-sheet">
+        <div class="sheet-header">
+          <h3>➕ 나만의 목표 한자 추가</h3>
+          <button class="close-btn" data-close="addHanziModal" type="button">✕</button>
+        </div>
+        <p class="sheet-desc">100자 이후 300자·500자 달성을 위해 외우고 싶은 한자를 주음부호와 함께 계속 추가할 수 있습니다.</p>
+        <form id="addHanziForm" class="form-stack">
+          <div class="form-row-2">
+            <label class="field">
+              <span>번체자 (필수)</span>
+              <input name="trad" required maxlength="2" placeholder="예: 夢" />
+            </label>
+            <label class="field">
+              <span>간체자 (선택)</span>
+              <input name="simp" maxlength="2" placeholder="예: 梦" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="field">
+              <span>주음부호 (필수)</span>
+              <input name="zhuyin" required placeholder="예: ㄇㄥˋ" />
+            </label>
+            <label class="field">
+              <span>총 획수</span>
+              <input name="strokes" type="number" min="1" max="40" value="10" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="field">
+              <span>한국 훈음</span>
+              <input name="korHunEum" placeholder="예: 꿈 몽" />
+            </label>
+            <label class="field">
+              <span>중국어 뜻 (필수)</span>
+              <input name="meaning" required placeholder="예: 꿈, 꿈꾸다" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label class="field">
+              <span>예시 단어</span>
+              <input name="word" placeholder="예: 夢想" />
+            </label>
+            <label class="field">
+              <span>예시 단어 뜻</span>
+              <input name="wordMeaning" placeholder="예: 꿈/이상" />
+            </label>
+          </div>
+          <button type="submit" class="primary-btn full-w">한자 단어장에 추가하기</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- 설정 모달 (앱 설치 안내 & 학습 데이터 백업/초기화) -->
+    <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="bottom-sheet">
+        <div class="sheet-header">
+          <h3>⚙️ 앱 설치 안내 & 학습 관리</h3>
+          <button class="close-btn" data-close="settingsModal" type="button">✕</button>
+        </div>
+        <div id="settingsContent"></div>
+      </div>
+    </div>
+
+    <!-- 토스트 알림 -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
