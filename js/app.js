@@ -23,7 +23,7 @@ import {
   registerChunkAudioMap,
   VoiceRecorder,
   FreeMandarinSpeechListener
-} from './services/audioService.js?v=18';
+} from './services/audioService.js?v=20';
 import {
   checkServerGeminiStatus,
   hasActiveAiKey,
@@ -4349,6 +4349,7 @@ async function init() {
     const cur = getAudioPrefs();
     const next = setVoiceGender(cur.gender === 'male' ? 'female' : 'male');
     syncAudioHeaderButtons();
+    speakMandarin('好', { rate: 0.85 });
     showToast(
       next.gender === 'male'
         ? '👨 대만 남자 원어민 AI 음성으로 전환되었습니다'

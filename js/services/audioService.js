@@ -141,6 +141,7 @@ function computeAudioPlaybackRate(requestedRate = 0.85) {
 function playStaticAudioClip(url, playbackRate = 1.0) {
   return new Promise((resolve) => {
     const audio = new Audio(url);
+    audio.preload = 'auto';
     audio.playsInline = true;
     audio.preservesPitch = true;
     if ('webkitPreservesPitch' in audio) {
@@ -159,7 +160,6 @@ function playStaticAudioClip(url, playbackRate = 1.0) {
 
     audio.onended = () => finish(true);
     audio.onerror = () => {
-      missingAudioUrls.add(url);
       finish(false);
     };
     setTimeout(() => finish(true), 12000);
@@ -170,25 +170,34 @@ function playStaticAudioClip(url, playbackRate = 1.0) {
   });
 }
 
-function selectMandarinVoice() {
+const MALE_VOICE_HINT = /male|man|boy|eddy|reed|rocko|grandpa|yunjhe|yunxi|zhiwei|kangkang|daniel|男/i;
+const FEMALE_VOICE_HINT = /female|woman|girl|meijia|shelley|sandy|flo|grandma|hsiaochen|hsiaoyu|tingting|女/i;
+
+function selectMandarinVoice(gender = audioPrefs.gender) {
   if (!('speechSynthesis' in window)) return null;
   const voices = window.speechSynthesis.getVoices() || [];
   if (!voices.length) return null;
 
-  // 대만 표준 중국어(zh-TW) 음성을 최우선 선택
-  const twVoice =
-    voices.find((v) => v.lang === 'zh-TW' && v.localService) ||
-    voices.find((v) => v.lang === 'zh-TW') ||
-    voices.find((v) => v.lang.toLowerCase().includes('zh-tw')) ||
-    voices.find((v) => v.lang.toLowerCase().startsWith('zh'));
+  const twVoices = voices.filter((v) => v.lang && v.lang.toLowerCase().includes('zh-tw'));
+  const zhVoices = twVoices.length
+    ? twVoices
+    : voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('zh'));
 
-  cachedVoice = twVoice || null;
+  if (!zhVoices.length) return null;
+
+  const wantMale = gender === 'male';
+  const picked =
+    zhVoices.find((v) => (wantMale ? MALE_VOICE_HINT.test(v.name) : FEMALE_VOICE_HINT.test(v.name))) ||
+    zhVoices.find((v) => v.localService) ||
+    zhVoices[0];
+
+  cachedVoice = picked || null;
   return cachedVoice;
 }
 
 if ('speechSynthesis' in window) {
   window.speechSynthesis.onvoiceschanged = () => {
-    selectMandarinVoice();
+    selectMandarinVoice(audioPrefs.gender);
   };
 }
 
@@ -218,7 +227,7 @@ function speakWithWebSpeech(text, { rate = 0.85, isIsolatedSymbol = false } = {}
     return { ok: false, reason: '이 브라우저는 음성 합성(TTS)을 지원하지 않습니다.' };
   }
 
-  const voice = cachedVoice || selectMandarinVoice();
+  const voice = selectMandarinVoice(audioPrefs.gender);
   let utterText = text;
   if (isIsolatedSymbol && ZHUYIN_TTS_FALLBACK_CHAR[text]) {
     utterText = ZHUYIN_TTS_FALLBACK_CHAR[text];
@@ -231,7 +240,8 @@ function speakWithWebSpeech(text, { rate = 0.85, isIsolatedSymbol = false } = {}
   utterance.lang = voice ? voice.lang : 'zh-TW';
   if (voice) utterance.voice = voice;
   utterance.rate = effectiveRate;
-  utterance.pitch = audioPrefs.gender === 'male' ? 0.86 : 1.0;
+  const hasNativeMale = voice && MALE_VOICE_HINT.test(voice.name);
+  utterance.pitch = audioPrefs.gender === 'male' ? (hasNativeMale ? 1.0 : 0.78) : 1.0;
 
   window.speechSynthesis.speak(utterance);
   return { ok: true };
@@ -269,7 +279,7 @@ export async function speakMandarinAsync(text, { rate = 0.85, isIsolatedSymbol =
     }
     window.speechSynthesis.cancel();
 
-    const voice = cachedVoice || selectMandarinVoice();
+    const voice = selectMandarinVoice(audioPrefs.gender);
     let utterText = text;
     if (isIsolatedSymbol && ZHUYIN_TTS_FALLBACK_CHAR[text]) {
       utterText = ZHUYIN_TTS_FALLBACK_CHAR[text];
@@ -289,7 +299,8 @@ export async function speakMandarinAsync(text, { rate = 0.85, isIsolatedSymbol =
     utterance.lang = voice ? voice.lang : 'zh-TW';
     if (voice) utterance.voice = voice;
     utterance.rate = effectiveRate;
-    utterance.pitch = audioPrefs.gender === 'male' ? 0.86 : 1.0;
+    const hasNativeMale = voice && MALE_VOICE_HINT.test(voice.name);
+    utterance.pitch = audioPrefs.gender === 'male' ? (hasNativeMale ? 1.0 : 0.78) : 1.0;
     utterance.onend = () => finish(true);
     utterance.onerror = () => finish(false);
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bopomofo-hanzi-v19';
+const CACHE_NAME = 'bopomofo-hanzi-v20';
 const ASSETS = [
   '/',
   '/manifest.webmanifest',
@@ -74,9 +74,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // iOS/iPadOS Safari의 <audio> 태그는 HTTP Range(206 Partial Content) 요청을 사용하므로
+  // /audio/ MP3 및 Range 요청은 Service Worker가 가로채지 않고 CDN에서 직접 스트리밍합니다.
+  const reqPath = new URL(event.request.url).pathname;
+  if (event.request.headers.has('range') || reqPath.startsWith('/audio/')) {
+    return;
+  }
+
   // 앱 아이콘 실행(페이지 네비게이션: / 또는 /index.html) 시
   // 네트워크 우선 + 오프라인 캐시 폴백 + redirected 플래그 완전 제거
-  const reqPath = new URL(event.request.url).pathname;
   if (event.request.mode === 'navigate' && (reqPath === '/' || reqPath === '/index.html')) {
     event.respondWith(
       (async () => {
