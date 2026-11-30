@@ -1531,6 +1531,260 @@ function renderCoachTab() {
 // ============================================================================
 // 설정 모달 (Gemini API 키 입력 제거 -> PWA 앱 설치 안내 & 진도 백업/복원)
 // ============================================================================
+const INSTALL_DISMISS_KEY = 'bopomofo_install_banner_dismissed_at';
+let deferredInstallPrompt = null;
+let activeGuideOsTab = null; // 'ios' | 'android'
+
+const IOS_SHARE_ICON_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px;"><path d="M12 3v12"/><path d="m8 7 4-4 4 4"/><path d="M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/></svg>`;
+const IOS_PLUS_BOX_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>`;
+
+function detectInstallEnv() {
+  const ua = navigator.userAgent || '';
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true;
+  const isIOS =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isKakao = /KAKAOTALK/i.test(ua);
+  const isInApp = /KAKAOTALK|Instagram|Line\/|NAVER\(inapp|FBAN|FBAV/i.test(ua);
+  const isIOSNonSafari = isIOS && !isInApp && /CriOS|FxiOS|EdgiOS/i.test(ua);
+  return { isStandalone, isIOS, isAndroid, isKakao, isInApp, isIOSNonSafari };
+}
+
+function openExternalChromeOnAndroid() {
+  const cleanUrl = location.href.replace(/^https?:\/\//, '');
+  location.href = `intent://${cleanUrl}#Intent;scheme=https;package=com.android.chrome;end`;
+}
+
+async function triggerNativeInstallPrompt() {
+  if (!deferredInstallPrompt) {
+    openInstallGuideModal();
+    return;
+  }
+  try {
+    deferredInstallPrompt.prompt();
+    const choice = await deferredInstallPrompt.userChoice;
+    if (choice?.outcome === 'accepted') {
+      deferredInstallPrompt = null;
+      hideInstallBanner(false);
+      showToast('🎉 앱 설치가 시작되었습니다! 홈 화면을 확인해보세요.');
+    }
+  } catch {
+    openInstallGuideModal();
+  }
+}
+
+function hideInstallBanner(rememberDismiss = true) {
+  const banner = document.getElementById('installBanner');
+  if (banner) banner.classList.add('hidden');
+  if (rememberDismiss) {
+    try {
+      localStorage.setItem(INSTALL_DISMISS_KEY, String(Date.now()));
+    } catch {}
+  }
+}
+
+function syncInstallHeaderButton() {
+  const pill = document.getElementById('btnOpenInstallGuide');
+  if (!pill) return;
+  const { isStandalone } = detectInstallEnv();
+  pill.classList.toggle('hidden', isStandalone);
+}
+
+function renderInstallBannerIfNeeded() {
+  syncInstallHeaderButton();
+  const banner = document.getElementById('installBanner');
+  if (!banner) return;
+
+  const env = detectInstallEnv();
+  if (env.isStandalone) {
+    banner.classList.add('hidden');
+    return;
+  }
+
+  // 사용자가 ✕로 닫은 경우 3일간 자동 팝업만 쉬고, 상단 '📲 앱설치' 버튼은 계속 노출
+  try {
+    const dismissedAt = Number(localStorage.getItem(INSTALL_DISMISS_KEY) || 0);
+    if (dismissedAt && Date.now() - dismissedAt < 3 * 24 * 60 * 60 * 1000) {
+      return;
+    }
+  } catch {}
+
+  let titleHtml = '';
+  let subHtml = '';
+  let primaryBtnHtml = '';
+  let secondaryBtnHtml = '';
+
+  if (env.isIOS && env.isInApp) {
+    titleHtml = '🍎 아이폰 카톡·인앱 브라우저 안내';
+    subHtml = `우측 하단 <strong>[공유 ${IOS_SHARE_ICON_SVG}] → [Safari로 열기]</strong> 후 홈 화면에 앱으로 추가해보세요!`;
+    primaryBtnHtml = `<button type="button" class="install-cta-btn" data-action="open-install-guide" data-os="ios">3초 그림 가이드 보기</button>`;
+  } else if (env.isIOS) {
+    const posHint = env.isIOSNonSafari ? '주소창 우측 상단' : '화면 맨 아래';
+    titleHtml = '🍎 아이폰에 진짜 앱으로 3초 설치하기';
+    subHtml = `${posHint} <strong>[공유 ${IOS_SHARE_ICON_SVG}]</strong> 누르고 → <strong>[홈 화면에 추가 ➕]</strong> 하면 끝!`;
+    primaryBtnHtml = `<button type="button" class="install-cta-btn" data-action="open-install-guide" data-os="ios">그림으로 쉽게 보기</button>`;
+  } else if (env.isAndroid && env.isInApp) {
+    titleHtml = '🤖 카톡에서는 Chrome으로 열면 1초 앱 설치!';
+    subHtml = 'Chrome 브라우저로 열면 버튼 한 번으로 바탕화면 앱이 설치됩니다.';
+    primaryBtnHtml = `<button type="button" class="install-cta-btn" data-action="open-android-chrome">🚀 Chrome으로 바로 열기</button>`;
+    secondaryBtnHtml = `<button type="button" class="install-sub-btn" data-action="open-install-guide" data-os="android">방법 보기</button>`;
+  } else if (deferredInstallPrompt) {
+    titleHtml = '📲 주음·한자 마스터 앱 바로 설치';
+    subHtml = '주소창 없이 전체화면 앱으로 오프라인에서도 바로 실행됩니다!';
+    primaryBtnHtml = `<button type="button" class="install-cta-btn" data-action="trigger-pwa-install">📲 1초 만에 앱 설치</button>`;
+    secondaryBtnHtml = `<button type="button" class="install-sub-btn" data-action="open-install-guide">설치 가이드</button>`;
+  } else {
+    titleHtml = '📲 스마트폰 홈 화면에 앱으로 설치해보세요';
+    subHtml = '아이폰 · 안드로이드 모두 3초 만에 무료 학습 앱으로 추가됩니다!';
+    primaryBtnHtml = `<button type="button" class="install-cta-btn" data-action="open-install-guide">쉬운 그림 가이드 보기</button>`;
+  }
+
+  banner.innerHTML = `
+    <div class="install-banner-row">
+      <div class="install-banner-icon" aria-hidden="true">ㄅ</div>
+      <div class="install-banner-text">
+        <div class="install-banner-title">${titleHtml}</div>
+        <div class="install-banner-sub">${subHtml}</div>
+      </div>
+      <button type="button" class="install-close-x" data-action="dismiss-install-banner" aria-label="배너 닫기">✕</button>
+    </div>
+    <div class="install-banner-actions">
+      ${secondaryBtnHtml}
+      ${primaryBtnHtml}
+    </div>
+  `;
+  banner.classList.remove('hidden');
+}
+
+function openInstallGuideModal(forceOs = null) {
+  const env = detectInstallEnv();
+  if (forceOs === 'ios' || forceOs === 'android') {
+    activeGuideOsTab = forceOs;
+  } else if (!activeGuideOsTab) {
+    activeGuideOsTab = env.isAndroid ? 'android' : 'ios';
+  }
+
+  const modal = document.getElementById('installGuideModal');
+  const body = document.getElementById('installGuideBody');
+  if (!modal || !body) return;
+
+  const isIosTab = activeGuideOsTab === 'ios';
+
+  body.innerHTML = `
+    <div class="sheet-header">
+      <div>
+        <span class="badge primary">무료 전체화면 앱 (PWA)</span>
+        <h3 id="installGuideTitle" style="margin-top:4px;">📲 3초 만에 스마트폰 앱으로 설치하기</h3>
+      </div>
+      <button class="close-btn" data-close="installGuideModal" type="button">✕</button>
+    </div>
+
+    <div class="guide-os-tabs" role="tablist">
+      <button type="button" class="guide-os-tab ${isIosTab ? 'active' : ''}" data-action="switch-guide-os" data-os="ios">
+        🍎 아이폰 · 아이패드
+      </button>
+      <button type="button" class="guide-os-tab ${!isIosTab ? 'active' : ''}" data-action="switch-guide-os" data-os="android">
+        🤖 안드로이드 (갤럭시 등)
+      </button>
+    </div>
+
+    ${
+      isIosTab
+        ? `
+      <div class="inapp-warn-box">
+        💡 <strong>카카오톡 채팅방에서 여셨나요?</strong><br/>
+        카톡 우측 하단 <strong>[⋯] 또는 [공유 ${IOS_SHARE_ICON_SVG}] → [Safari로 열기]</strong>를 먼저 누른 뒤 아래 1·2·3번을 따라 해주세요!
+      </div>
+
+      <div class="guide-step-card">
+        <div class="guide-step-head">
+          <span class="guide-step-num">1</span>
+          <span>Safari 맨 아래 <strong>[공유] 아이콘</strong>을 터치하세요<br/><span style="font-size:11.5px; font-weight:600; color:var(--text-sub);">(아이패드·크롬은 주소창 오른쪽 위에 있어요)</span></span>
+        </div>
+        <div class="guide-visual-mock ios-toolbar-mock" aria-hidden="true">
+          <span>‹</span>
+          <span>›</span>
+          <span class="ios-share-highlight">${IOS_SHARE_ICON_SVG} 공유 터치!</span>
+          <span>📖</span>
+          <span>⧉</span>
+        </div>
+      </div>
+
+      <div class="guide-step-card">
+        <div class="guide-step-head">
+          <span class="guide-step-num">2</span>
+          <span>올라온 메뉴에서 <strong>[홈 화면에 추가]</strong>를 누르세요</span>
+        </div>
+        <div class="guide-visual-mock" aria-hidden="true">
+          <div class="ios-sheet-row-mock">
+            <span>홈 화면에 추가</span>
+            ${IOS_PLUS_BOX_SVG}
+          </div>
+        </div>
+      </div>
+
+      <div class="guide-step-card" style="margin-bottom:4px;">
+        <div class="guide-step-head">
+          <span class="guide-step-num">3</span>
+          <span>오른쪽 위 파란색 <strong>[추가]</strong>를 누르면 바탕화면에 <strong>'주음한자'</strong> 앱 아이콘 생성 완료!</span>
+        </div>
+        <div class="guide-visual-mock" style="justify-content:space-between;" aria-hidden="true">
+          <span style="display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:800;">
+            <span class="install-banner-icon" style="width:32px; height:32px; font-size:17px; border-radius:8px;">ㄅ</span>
+            주음한자
+          </span>
+          <span style="background:#2563eb; color:#fff; padding:5px 12px; border-radius:8px; font-size:12.5px; font-weight:900;">추가</span>
+        </div>
+      </div>
+    `
+        : `
+      ${
+        env.isAndroid && env.isInApp
+          ? `
+        <div class="inapp-warn-box">
+          💡 <strong>현재 카카오톡 인앱 브라우저입니다!</strong><br/>
+          아래 버튼을 눌러 Chrome으로 열면 한 번의 터치로 앱이 설치됩니다.
+          <button type="button" class="primary-btn full-w" style="margin-top:8px;" data-action="open-android-chrome">
+            🚀 Chrome 브라우저로 바로 열기
+          </button>
+        </div>`
+          : ''
+      }
+
+      ${
+        deferredInstallPrompt
+          ? `
+        <div style="margin-bottom:12px;">
+          <button type="button" class="primary-btn full-w" style="padding:13px; font-size:14.5px;" data-action="trigger-pwa-install">
+            📲 여기를 눌러 1초 만에 앱 바로 설치하기
+          </button>
+        </div>`
+          : ''
+      }
+
+      <div class="guide-step-card">
+        <div class="guide-step-head">
+          <span class="guide-step-num">1</span>
+          <span>브라우저 우측 상단 <strong>메뉴 [⋮]</strong>를 누르세요<br/><span style="font-size:11.5px; font-weight:600; color:var(--text-sub);">(삼성 인터넷은 화면 우측 하단 <strong>[≡]</strong> 버튼)</span></span>
+        </div>
+      </div>
+
+      <div class="guide-step-card" style="margin-bottom:4px;">
+        <div class="guide-step-head">
+          <span class="guide-step-num">2</span>
+          <span>메뉴에서 <strong>[📲 앱 설치]</strong> 또는 <strong>[➕ 홈 화면에 추가]</strong>를 누르면 바탕화면에 앱 설치 완료!</span>
+        </div>
+      </div>
+    `
+    }
+  `;
+
+  modal.classList.remove('hidden');
+}
+
 function openSettingsModal() {
   const modal = document.getElementById('settingsModal');
   const box = document.getElementById('settingsContent');
@@ -1539,10 +1793,12 @@ function openSettingsModal() {
   box.innerHTML = `
     <div style="background:var(--surface-soft); padding:13px 14px; border-radius:14px; font-size:12.5px; color:var(--text-sub); margin-bottom:14px;">
       <strong style="color:var(--text-main);">📱 스마트폰 홈 화면에 앱으로 설치하기 (무료 PWA)</strong>
-      <ul style="margin:6px 0 0; padding-left:18px; line-height:1.55;">
-        <li><strong>iPhone (Safari):</strong> 하단 공유 버튼(⬆️) → <em>"홈 화면에 추가"</em></li>
-        <li><strong>Android (Chrome):</strong> 우측 상단 메뉴(⋮) → <em>"앱 설치"</em> 또는 <em>"홈 화면에 추가"</em></li>
-      </ul>
+      <div style="margin-top:5px; line-height:1.5;">
+        아이폰(Safari)과 안드로이드 모두 앱스토어 없이 3초 만에 바탕화면 앱으로 설치할 수 있습니다.
+      </div>
+      <button type="button" class="primary-btn full-w" style="margin-top:10px;" data-action="open-install-guide">
+        📲 아이폰 · 안드로이드 쉬운 그림 설치 가이드 열기
+      </button>
     </div>
 
     <div style="background:#eef2ff; padding:13px 14px; border-radius:14px; font-size:12.5px; color:var(--text-main); margin-bottom:14px;">
@@ -2061,6 +2317,24 @@ function setupEvents() {
 
   document.getElementById('btnOpenSettings').addEventListener('click', () => {
     openSettingsModal();
+  });
+
+  document.getElementById('btnOpenInstallGuide')?.addEventListener('click', () => {
+    openInstallGuideModal();
+  });
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    renderInstallBannerIfNeeded();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    hideInstallBanner(false);
+    syncInstallHeaderButton();
+    document.getElementById('installGuideModal')?.classList.add('hidden');
+    showToast('🎉 주음·한자 마스터 앱이 설치되었습니다!');
   });
 
   document.body.addEventListener('click', (e) => {
@@ -2705,13 +2979,36 @@ function setupEvents() {
         }
         break;
       }
+      case 'open-install-guide': {
+        document.getElementById('settingsModal')?.classList.add('hidden');
+        openInstallGuideModal(btn.dataset.os || null);
+        break;
+      }
+      case 'switch-guide-os': {
+        openInstallGuideModal(btn.dataset.os || 'ios');
+        break;
+      }
+      case 'dismiss-install-banner': {
+        hideInstallBanner(true);
+        break;
+      }
+      case 'trigger-pwa-install': {
+        triggerNativeInstallPrompt();
+        break;
+      }
+      case 'open-android-chrome': {
+        openExternalChromeOnAndroid();
+        break;
+      }
     }
   });
 }
 
 async function init() {
   setupEvents();
+  syncInstallHeaderButton();
   render();
+  setTimeout(() => renderInstallBannerIfNeeded(), 900);
   await checkServerGeminiStatus();
   updateHeaderSummary();
 

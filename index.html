@@ -10,7 +10,7 @@
   <title>주음·한자 마스터 — ㄅㄆㄇㄈ & 초등 2500자</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
-  <link rel="apple-touch-icon" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
   <link rel="stylesheet" href="./css/styles.css" />
 </head>
 <body>
@@ -25,6 +25,9 @@
         </div>
       </div>
       <div class="header-actions">
+        <button id="btnOpenInstallGuide" class="install-header-pill hidden" type="button" aria-label="앱으로 설치하기 가이드">
+          📲 앱설치
+        </button>
         <button id="btnOpenSettings" class="icon-btn" type="button" aria-label="앱 안내 및 설정">
           <span>⚙️</span>
         </button>
@@ -132,6 +135,14 @@
         <div id="settingsContent"></div>
       </div>
     </div>
+
+    <!-- 아이폰·안드로이드 쉬운 그림 설치 가이드 모달 -->
+    <div id="installGuideModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="installGuideTitle">
+      <div class="bottom-sheet" id="installGuideBody"></div>
+    </div>
+
+    <!-- 하단 스마트 앱 설치 알림 배너 -->
+    <div id="installBanner" class="install-banner hidden" role="region" aria-label="앱 설치 안내"></div>
 
     <!-- 토스트 알림 -->
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

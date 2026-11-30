@@ -1,9 +1,12 @@
-const CACHE_NAME = 'bopomofo-hanzi-v8';
+const CACHE_NAME = 'bopomofo-hanzi-v9';
 const ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './icons/icon.svg',
+  './icons/apple-touch-icon.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
   './css/styles.css',
   './js/app.js',
   './js/data/zhuyinData.js',
