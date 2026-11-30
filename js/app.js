@@ -5,7 +5,7 @@ import {
   parseZhuyinSyllable,
   getSymbolInfo
 } from './data/zhuyinData.js';
-import { getZhuyinStrokeGuide } from './data/zhuyinStrokeData.js';
+import { getZhuyinStrokeGuide } from './data/zhuyinStrokeData.js?v=25';
 import {
   BUILTIN_HANZI,
   HANZI_LEVELS,
@@ -32,7 +32,7 @@ import {
   buildSimulatedCoachFeedback,
   evaluateFreeSpeechFeedback
 } from './services/geminiCoach.js';
-import { StrokeTracePad } from './services/strokeTracer.js?v=24';
+import { StrokeTracePad } from './services/strokeTracer.js?v=25';
 import { buildDictionaryIndex, queryLocalDictionary, recognizeHandwrittenChar, preloadHandwritingModel } from './services/dictService.js?v=18';
 import { ROOT_PICTOGRAM_SVGS } from './data/pictogramData.js';
 import { HANZI_ETYMOLOGY, PHONETIC_FAMILIES, RADICAL_FAMILIES } from './data/etymologyData.js';
