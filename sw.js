@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bopomofo-hanzi-v14';
+const CACHE_NAME = 'bopomofo-hanzi-v15';
 const ASSETS = [
   '/',
   '/manifest.webmanifest',
@@ -7,6 +7,8 @@ const ASSETS = [
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/css/styles.css',
+  '/vendor/hanzilookup.min.js',
+  '/vendor/mmah.json',
   '/js/app.js',
   '/js/data/zhuyinData.js',
   '/js/data/zhuyinStrokeData.js',

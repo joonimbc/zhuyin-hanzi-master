@@ -6,6 +6,43 @@ import { HW_DIM, HW_CHARS, HW_STROKES, HW_FEATURES_B64 } from '../data/handwriti
 let dictIndex = null;
 let hwMatrix = null;
 let hwNorms = null;
+let mmahMatcher = null;
+let mmahLoadingPromise = null;
+
+/**
+ * Make Me a Hanzi (MMAH) 9,500자 획순 벡터 손글씨 인식 모델 비동기 선로딩
+ */
+export function preloadHandwritingModel() {
+  if (mmahMatcher) return Promise.resolve(true);
+  if (mmahLoadingPromise) return mmahLoadingPromise;
+  if (typeof window === 'undefined' || !window.HanziLookup) {
+    return Promise.resolve(false);
+  }
+
+  mmahLoadingPromise = new Promise((resolve) => {
+    try {
+      window.HanziLookup.init('mmah', './vendor/mmah.json', (ok) => {
+        if (ok && window.HanziLookup.data && window.HanziLookup.data.mmah) {
+          try {
+            mmahMatcher = new window.HanziLookup.Matcher('mmah');
+            resolve(true);
+            return;
+          } catch {}
+        }
+        mmahLoadingPromise = null;
+        resolve(false);
+      });
+    } catch {
+      mmahLoadingPromise = null;
+      resolve(false);
+    }
+  });
+  return mmahLoadingPromise;
+}
+
+export function isStrokeVectorModelReady() {
+  return Boolean(mmahMatcher);
+}
 
 function stripPinyinTone(py) {
   return String(py || '')
@@ -380,9 +417,86 @@ function extractQueryFeatureFromStrokes(strokesPolylines, canvasSize) {
 
 /**
  * 캔버스에 그린 획 좌표 배열로부터 상위 후보 글자(한자 + 주음부호) 반환
+ * - 1순위: HanziLookupJS(MMAH 9,500자 획순 벡터 모델) + 대만 번체 초등한자 우선 가중치
+ * - 2순위: 주음부호(4획 이하) 및 모델 로딩 중 오프라인 비트맵 폴백
  */
 export function recognizeHandwrittenChar(strokesPolylines, canvasSize, { targetScope = 'all', topK = 10 } = {}) {
   if (!strokesPolylines || !strokesPolylines.length) return [];
+
+  // 1) MMAH 9,500자 획순 벡터 모델이 준비되었고 한자 검색을 포함하는 경우 (정확도 대폭 향상!)
+  if (mmahMatcher && targetScope !== 'zhuyin' && window.HanziLookup) {
+    const rawStrokes = strokesPolylines
+      .filter((poly) => poly && poly.length > 0)
+      .map((poly) => {
+        if (poly.length === 1) {
+          const p = poly[0];
+          return [
+            [Math.round(p.x), Math.round(p.y)],
+            [Math.round(p.x + 2), Math.round(p.y + 2)]
+          ];
+        }
+        return poly.map((p) => [Math.round(p.x), Math.round(p.y)]);
+      });
+
+    if (rawStrokes.length) {
+      let rawMatches = [];
+      try {
+        const analyzed = new window.HanziLookup.AnalyzedCharacter(rawStrokes);
+        mmahMatcher.match(analyzed, 36, (matches) => {
+          rawMatches = matches || [];
+        });
+      } catch {
+        rawMatches = [];
+      }
+
+      if (rawMatches.length) {
+        const tradMap = dictIndex?.byTrad || null;
+        const seen = new Set();
+        const scored = [];
+
+        for (const m of rawMatches) {
+          const ch = m.character;
+          if (!ch || seen.has(ch)) continue;
+          seen.add(ch);
+          const inTwDict = Boolean(tradMap && tradMap.has(ch));
+          const dictEntry = inTwDict ? tradMap.get(ch) : null;
+          // 대만 표준 번체·초등 저학년 한자 우선 부스팅 (상·하·차·학 등 기본 한자 1순위 보장)
+          const levelBoost = dictEntry ? Math.max(0.04, 0.14 - (dictEntry.level - 1) * 0.015) : 0;
+          scored.push({
+            char: ch,
+            isZhuyin: false,
+            score: (m.score || 0) + levelBoost,
+            inDict: inTwDict
+          });
+        }
+
+        // 4획 이하이고 전체 모드일 때는 주음부호 상위 1~2개도 보조 후보로 합산
+        if (targetScope === 'all' && rawStrokes.length <= 4) {
+          const zyFallback = recognizeWithBitmapFallback(strokesPolylines, canvasSize, {
+            targetScope: 'zhuyin',
+            topK: 2
+          });
+          for (const z of zyFallback) {
+            if (z.score > 0.78 && !seen.has(z.char)) {
+              seen.add(z.char);
+              scored.push({ char: z.char, isZhuyin: true, score: z.score * 0.72, inDict: true });
+            }
+          }
+        }
+
+        scored.sort((a, b) => b.score - a.score);
+        return scored.slice(0, topK);
+      }
+    }
+  } else if (!mmahMatcher && !mmahLoadingPromise) {
+    preloadHandwritingModel();
+  }
+
+  // 2) 주음 전용 또는 모델 로딩 직전 폴백
+  return recognizeWithBitmapFallback(strokesPolylines, canvasSize, { targetScope, topK });
+}
+
+function recognizeWithBitmapFallback(strokesPolylines, canvasSize, { targetScope = 'all', topK = 10 } = {}) {
   ensureHwIndexDecoded();
 
   const extracted = extractQueryFeatureFromStrokes(strokesPolylines, canvasSize);

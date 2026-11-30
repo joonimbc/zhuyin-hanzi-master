@@ -31,7 +31,7 @@ import {
   evaluateFreeSpeechFeedback
 } from './services/geminiCoach.js';
 import { StrokeTracePad } from './services/strokeTracer.js';
-import { queryLocalDictionary, recognizeHandwrittenChar } from './services/dictService.js';
+import { buildDictionaryIndex, queryLocalDictionary, recognizeHandwrittenChar, preloadHandwritingModel } from './services/dictService.js';
 import { ROOT_PICTOGRAM_SVGS } from './data/pictogramData.js';
 import { HANZI_ETYMOLOGY, PHONETIC_FAMILIES, RADICAL_FAMILIES } from './data/etymologyData.js';
 import { getCharacterVisualScene } from './services/visualSceneEngine.js';
@@ -3771,6 +3771,8 @@ function syncAudioHeaderButtons() {
 
 async function init() {
   registerChunkAudioMap(TAIWAN_CHUNKS);
+  buildDictionaryIndex(getAllHanzi());
+  preloadHandwritingModel();
   syncDeviceLayoutMode();
   let resizeTimer = null;
   const handleViewportChange = () => {
