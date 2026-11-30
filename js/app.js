@@ -2037,14 +2037,34 @@ function detectInstallEnv() {
   const isStandalone =
     window.matchMedia?.('(display-mode: standalone)').matches ||
     window.navigator.standalone === true;
-  const isIOS =
-    /iPad|iPhone|iPod/.test(ua) ||
+  const isIPad =
+    /iPad/i.test(ua) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || isIPad;
   const isAndroid = /Android/i.test(ua);
   const isKakao = /KAKAOTALK/i.test(ua);
   const isInApp = /KAKAOTALK|Instagram|Line\/|NAVER\(inapp|FBAN|FBAV/i.test(ua);
   const isIOSNonSafari = isIOS && !isInApp && /CriOS|FxiOS|EdgiOS/i.test(ua);
-  return { isStandalone, isIOS, isAndroid, isKakao, isInApp, isIOSNonSafari };
+  return { isStandalone, isIPad, isIOS, isAndroid, isKakao, isInApp, isIOSNonSafari };
+}
+
+function syncDeviceLayoutMode() {
+  const { isIPad } = detectInstallEnv();
+  const w = window.innerWidth || document.documentElement.clientWidth || 0;
+  const h = window.innerHeight || document.documentElement.clientHeight || 0;
+  const isTabletViewport = w >= 744;
+  const deviceType = isIPad ? 'ipad' : isTabletViewport ? 'tablet' : 'mobile';
+  const orientation = w >= h ? 'landscape' : 'portrait';
+
+  document.documentElement.dataset.device = deviceType;
+  document.documentElement.dataset.orientation = orientation;
+  document.documentElement.classList.toggle('is-ipad', isIPad);
+  document.documentElement.classList.toggle('is-tablet-layout', isTabletViewport);
+
+  const hwCanvas = document.getElementById('dictHwCanvas');
+  if (hwCanvas) {
+    redrawHwStrokesOnCanvas(hwCanvas);
+  }
 }
 
 function openExternalChromeOnAndroid() {
@@ -3730,6 +3750,15 @@ function setupEvents() {
 }
 
 async function init() {
+  syncDeviceLayoutMode();
+  let resizeTimer = null;
+  const handleViewportChange = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => syncDeviceLayoutMode(), 80);
+  };
+  window.addEventListener('resize', handleViewportChange, { passive: true });
+  window.addEventListener('orientationchange', handleViewportChange, { passive: true });
+
   setupEvents();
   syncInstallHeaderButton();
   render();

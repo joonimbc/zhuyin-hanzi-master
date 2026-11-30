@@ -2146,3 +2146,445 @@ html, body {
     box-shadow: 0 0 0 8px rgba(239, 68, 68, 0);
   }
 }
+
+/* ==========================================================================
+   📱➡️🖥️ 아이패드(iPad) · 태블릿 · 대화면 반응형 UI (세로 & 가로 분할 자동 대응)
+   ========================================================================== */
+@media (min-width: 744px) {
+  body {
+    background: var(--bg-app);
+  }
+
+  .app-shell {
+    max-width: 100%;
+    width: 100%;
+    box-shadow: none;
+  }
+
+  .top-bar {
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 24px 14px;
+  }
+
+  .brand-logo {
+    width: 42px;
+    height: 42px;
+    font-size: 24px;
+  }
+
+  .brand-title {
+    font-size: 18px;
+  }
+
+  .brand-sub {
+    font-size: 13px;
+  }
+
+  .main-content {
+    padding: 20px 28px 34px;
+  }
+
+  .main-content:not(.split-mode) > * {
+    max-width: 1040px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .card {
+    padding: 22px 24px;
+    margin-bottom: 16px;
+  }
+
+  .section-title {
+    font-size: 16.5px;
+    margin-bottom: 12px;
+  }
+
+  .big-counter {
+    font-size: 46px;
+  }
+
+  .stat-grid-3 {
+    gap: 14px;
+    margin-bottom: 16px;
+  }
+
+  .stat-box {
+    padding: 16px 14px;
+  }
+
+  .stat-box .num {
+    font-size: 24px;
+  }
+
+  .stat-box .lbl {
+    font-size: 12.5px;
+  }
+
+  .milestone-list {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+
+  /* 바둑판 · 주음 · 도감 · 형제한자 그리드 확장 */
+  .checkerboard-hanzi-grid {
+    grid-template-columns: repeat(6, 1fr);
+    gap: 11px;
+  }
+
+  .checker-tile {
+    padding: 13px 8px 11px;
+    border-radius: 16px;
+  }
+
+  .checker-tile .hz {
+    font-size: 34px;
+  }
+
+  .checker-tile .zy {
+    font-size: 13px;
+  }
+
+  .checker-tile .kr {
+    font-size: 12px;
+  }
+
+  .checker-picto-mini {
+    width: 34px;
+    height: 34px;
+  }
+
+  .zhuyin-grid {
+    grid-template-columns: repeat(6, 1fr);
+    gap: 12px;
+  }
+
+  .zhuyin-tile {
+    padding: 14px 8px;
+  }
+
+  .zhuyin-tile .sym {
+    font-size: 34px;
+  }
+
+  .zhuyin-tile .pin,
+  .zhuyin-tile .ex {
+    font-size: 12.5px;
+  }
+
+  .mini-hanzi-grid {
+    grid-template-columns: repeat(8, 1fr);
+    gap: 9px;
+  }
+
+  .mini-hanzi-cell {
+    padding: 9px 6px;
+  }
+
+  .mini-hanzi-cell .hz {
+    font-size: 24px;
+  }
+
+  .mini-hanzi-cell .zy {
+    font-size: 11.5px;
+  }
+
+  .sibling-mindmap-grid {
+    grid-template-columns: repeat(6, 1fr);
+    gap: 9px;
+  }
+
+  /* 태블릿 세로: 상하 분할 따라쓰기에서 패드 영역을 넉넉하게 */
+  .main-content.split-mode {
+    padding: 14px 20px;
+    gap: 14px;
+  }
+
+  .split-top-half {
+    flex: 0 1 42%;
+    padding: 14px 18px;
+    gap: 8px;
+  }
+
+  .split-bottom-half {
+    flex: 1 1 58%;
+    padding: 12px 18px 14px;
+  }
+
+  .split-char-showcase {
+    gap: 18px;
+  }
+
+  .split-char-showcase .tw-hanzi-main {
+    font-size: clamp(60px, 9vh, 88px);
+  }
+
+  .split-char-info .hun {
+    font-size: 20px;
+  }
+
+  .split-char-info .mean,
+  .split-char-info .sub-meta {
+    font-size: 14px;
+  }
+
+  .dual-visual-card {
+    width: 82px;
+    height: 82px;
+  }
+
+  .etym-story-open-box {
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+
+  .split-quick-actions {
+    gap: 10px;
+  }
+
+  .split-quick-actions button {
+    padding: 9px 8px;
+    font-size: 13px;
+  }
+
+  .trace-status-text {
+    font-size: 13.5px;
+  }
+
+  .trace-tools button {
+    padding: 6px 11px;
+    font-size: 12.5px;
+  }
+
+  .split-nav-footer {
+    gap: 10px;
+  }
+
+  .split-nav-footer button {
+    padding: 11px 10px;
+    font-size: 14px;
+  }
+
+  /* 옥편·검색 손글씨 패드 & 주음 키패드 확장 (Apple Pencil 최적화) */
+  .hw-canvas-box {
+    width: min(100%, 340px);
+  }
+
+  .dict-keypad-grid {
+    grid-template-columns: repeat(10, 1fr);
+    gap: 6px;
+  }
+
+  .dict-key {
+    padding: 10px 0;
+    font-size: 17px;
+  }
+
+  /* 실전·발음 청크 & 성조 피치 그래프 확장 */
+  .chunk-token-card {
+    min-width: 58px;
+    padding: 9px 10px;
+  }
+
+  .chunk-token-hz {
+    font-size: 31px;
+  }
+
+  .chunk-token-zy {
+    font-size: 14px;
+  }
+
+  .pitch-svg-canvas {
+    height: 132px;
+  }
+
+  /* 태블릿 세로 하단 탭바: 가로형 아이콘+라벨로 여유롭게 */
+  .bottom-nav {
+    padding: 8px 24px calc(10px + env(safe-area-inset-bottom, 0px));
+    gap: 10px;
+  }
+
+  .nav-tab {
+    flex-direction: row;
+    gap: 7px;
+    padding: 10px 12px;
+  }
+
+  .nav-tab .nav-icon {
+    font-size: 19px;
+  }
+
+  .nav-tab .nav-label {
+    font-size: 13.5px;
+  }
+
+  /* 모달: 태블릿에서는 화면 중앙 다이얼로그로 표시 */
+  .modal-backdrop {
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+
+  .bottom-sheet {
+    width: min(640px, 100%);
+    max-height: 85dvh;
+    border-radius: 24px;
+    padding: 24px 26px;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+  }
+
+  /* 설치 배너: 우측 하단 플로팅 카드 */
+  .install-banner {
+    left: auto;
+    right: 20px;
+    width: 420px;
+    max-width: calc(100% - 40px);
+  }
+}
+
+/* 아이패드 미니 가로 등 중형 가로 화면에서도 따라쓰기는 좌·우 50:50 분할 */
+@media (min-width: 860px) and (orientation: landscape) {
+  .main-content.split-mode {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 16px;
+    padding: 14px 20px;
+  }
+
+  .split-top-half {
+    flex: 1 1 48%;
+    max-width: 520px;
+    height: 100%;
+    justify-content: space-between;
+  }
+
+  .split-bottom-half {
+    flex: 1 1 52%;
+    height: 100%;
+  }
+
+  .trace-pad-box {
+    height: min(100%, 520px);
+    max-width: 100%;
+  }
+}
+
+@supports (width: 100cqh) {
+  @media (min-width: 744px) {
+    .trace-canvas-holder {
+      container-type: size;
+    }
+
+    .trace-pad-box {
+      width: min(100cqw, 100cqh, 540px);
+      height: min(100cqw, 100cqh, 540px);
+    }
+  }
+}
+
+/* 아이패드 가로 / 아이패드 프로 / 데스크톱: 좌측 사이드바 레일 + 좌·우 분할 워크스페이스 */
+@media (min-width: 1024px) {
+  .app-shell {
+    display: grid;
+    grid-template-columns: 212px minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas:
+      "header header"
+      "nav main";
+  }
+
+  .top-bar {
+    grid-area: header;
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 28px 14px;
+  }
+
+  .bottom-nav {
+    grid-area: nav;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 6px;
+    border-top: none;
+    border-right: 1px solid var(--border);
+    padding: 18px 12px calc(18px + env(safe-area-inset-bottom, 0px));
+    background: var(--surface);
+  }
+
+  .nav-tab {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 13px 16px;
+    border-radius: 14px;
+  }
+
+  .nav-tab .nav-icon {
+    font-size: 20px;
+    width: 26px;
+    text-align: center;
+  }
+
+  .nav-tab .nav-label {
+    font-size: 14.5px;
+    font-weight: 800;
+  }
+
+  .main-content {
+    grid-area: main;
+    padding: 24px 32px 36px;
+  }
+
+  .main-content.split-mode {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 18px;
+    padding: 18px 24px;
+  }
+
+  .split-top-half {
+    flex: 1 1 46%;
+    max-width: 540px;
+    padding: 18px 20px;
+    gap: 10px;
+  }
+
+  .split-bottom-half {
+    flex: 1 1 54%;
+    padding: 16px 20px;
+  }
+
+  .trace-pad-box {
+    height: min(100%, 540px);
+    max-width: 100%;
+  }
+
+  .checkerboard-hanzi-grid {
+    grid-template-columns: repeat(8, 1fr);
+    gap: 12px;
+  }
+
+  .zhuyin-grid {
+    grid-template-columns: repeat(8, 1fr);
+    gap: 12px;
+  }
+
+  .mini-hanzi-grid {
+    grid-template-columns: repeat(10, 1fr);
+  }
+
+  .install-banner {
+    bottom: 20px;
+  }
+
+  .toast {
+    bottom: 24px;
+  }
+}
+
+/* 대형 아이패드 프로 12.9" 가로 & 와이드 데스크톱 */
+@media (min-width: 1280px) {
+  .checkerboard-hanzi-grid {
+    grid-template-columns: repeat(10, 1fr);
+  }
+}
