@@ -7,25 +7,23 @@ const STORAGE_KEY_MODEL = 'bopomofo_gemini_model';
 let serverStatus = { hasServerApiKey: false, model: 'gemini-2.5-flash', checked: false };
 
 export async function checkServerGeminiStatus() {
-  const isLocal =
-    location.hostname === 'localhost' || location.hostname === '127.0.0.1';
-  if (!isLocal) {
-    serverStatus.checked = true;
-    return serverStatus;
-  }
   try {
     const res = await fetch('./api/status');
     if (res.ok) {
-      const data = await res.json();
-      serverStatus = {
-        hasServerApiKey: Boolean(data.hasServerApiKey),
-        model: data.model || 'gemini-2.5-flash',
-        checked: true
-      };
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await res.json();
+        serverStatus = {
+          hasServerApiKey: Boolean(data.hasServerApiKey),
+          model: data.model || 'gemini-2.5-flash',
+          checked: true
+        };
+      }
     }
   } catch {
-    serverStatus.checked = true;
+    // 정적 전용 호스팅이거나 오프라인일 때 안전 무시
   }
+  serverStatus.checked = true;
   return serverStatus;
 }
 
