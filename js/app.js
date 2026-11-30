@@ -894,7 +894,7 @@ function renderHanziSplitTraceView() {
               : !maskForTest
                 ? `
             <div class="inline-lego-pills">
-              <span class="inline-lego-tag meaning">${escapeHtml(radIcon)} ${escapeHtml(radVar)} (${escapeHtml(radKor)})</span>`
+              <span class="inline-lego-tag meaning">${escapeHtml(radIcon)} ${escapeHtml(radVar)} (${escapeHtml(radKor)})</span>
               ${
                 compCh
                   ? `<span style="font-size:11px; color:var(--text-muted); font-weight:900;">+</span>
