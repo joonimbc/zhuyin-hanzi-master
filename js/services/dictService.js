@@ -9,8 +9,102 @@ let hwNorms = null;
 let mmahMatcher = null;
 let mmahLoadingPromise = null;
 
+// 한국어 중국어 발음(음차) → 병음 매핑 ("워쓰", "쓰", "처", "니하오" 등 즉시 검색 지원)
+const KOR_PHONETIC_TO_PINYIN = {
+  '아': ['a', 'e'], '아이': ['ai'], '안': ['an'], '앙': ['ang'], '아오': ['ao'],
+  '바': ['ba'], '빠': ['ba', 'pa'], '바이': ['bai'], '빠이': ['bai', 'pai'], '반': ['ban'], '빤': ['ban', 'pan'],
+  '방': ['bang'], '빵': ['bang', 'pang'], '바오': ['bao'], '빠오': ['bao', 'pao'], '베이': ['bei'], '뻬이': ['bei', 'pei'],
+  '번': ['ben'], '뻔': ['ben', 'pen'], '벙': ['beng'], '비': ['bi'], '삐': ['bi', 'pi'], '볜': ['bian'], '뺸': ['bian'],
+  '뱌오': ['biao'], '볘': ['bie'], '빈': ['bin'], '빙': ['bing'], '보': ['bo'], '뽀': ['bo', 'po'], '부': ['bu'], '뿌': ['bu', 'pu'],
+  '차': ['cha', 'ca'], '차이': ['cai', 'chai'], '찬': ['can', 'chan'], '창': ['cang', 'chang'], '차오': ['cao', 'chao'],
+  '처': ['che', 'ce'], '천': ['chen', 'cen'], '청': ['cheng', 'ceng'], '츠': ['chi', 'ci'], '치': ['qi', 'chi'],
+  '충': ['chong', 'cong'], '초우': ['chou', 'cou'], '추': ['chu', 'cu'], '추이': ['chui', 'cui'], '춘': ['chun', 'cun'], '춰': ['chuo', 'cuo'],
+  '다': ['da'], '따': ['da', 'ta'], '다이': ['dai'], '따이': ['dai', 'tai'], '단': ['dan'], '딴': ['dan', 'tan'],
+  '당': ['dang'], '땅': ['dang', 'tang'], '다오': ['dao'], '따오': ['dao', 'tao'], '더': ['de'], '떠': ['de', 'te'],
+  '덩': ['deng'], '떵': ['deng', 'teng'], '디': ['di'], '띠': ['di', 'ti'], '뎬': ['dian'], '뗸': ['dian', 'tian'],
+  '댜오': ['diao'], '뎨': ['die'], '딩': ['ding'], '띵': ['ding', 'ting'], '둥': ['dong'], '뚱': ['dong', 'tong'],
+  '도': ['dou', 'duo'], '도우': ['dou'], '또우': ['dou', 'tou'], '두': ['du'], '뚜': ['du', 'tu'], '돤': ['duan'], '뛘': ['duan'],
+  '뒈이': ['dui'], '뛔이': ['dui', 'tui'], '둔': ['dun'], '둬': ['duo'], '뚸': ['duo', 'tuo'],
+  '어': ['e'], '얼': ['er'], '은': ['en'],
+  '파': ['fa', 'pa'], '판': ['fan', 'pan'], '팡': ['fang', 'pang'], '페이': ['fei', 'pei'], '펀': ['fen', 'pen'],
+  '펑': ['feng', 'peng'], '포': ['fo', 'po'], '푸': ['fu', 'pu'],
+  '거': ['ge'], '꺼': ['ge', 'ke'], '가': ['ga'], '까': ['ga', 'ka'], '가이': ['gai'], '까이': ['gai', 'kai'],
+  '간': ['gan'], '깐': ['gan', 'kan'], '강': ['gang'], '깡': ['gang', 'kang'], '가오': ['gao'], '까오': ['gao', 'kao'],
+  '게이': ['gei'], '께이': ['gei'], '건': ['gen'], '껀': ['gen', 'ken'], '겅': ['geng'], '공': ['gong'], '꽁': ['gong', 'kong'],
+  '고우': ['gou'], '꼬우': ['gou', 'kou'], '구': ['gu'], '꾸': ['gu', 'ku'], '과': ['gua'], '꽈': ['gua', 'kua'],
+  '과이': ['guai'], '관': ['guan'], '꽌': ['guan', 'kuan'], '광': ['guang'], '궤이': ['gui'], '궈': ['guo'], '꿔': ['guo', 'kuo'],
+  '하': ['ha'], '하이': ['hai'], '한': ['han'], '항': ['hang'], '하오': ['hao'], '하우': ['hao'], '허': ['he'], '헤이': ['hei'],
+  '헌': ['hen'], '헝': ['heng'], '훙': ['hong'], '호우': ['hou'], '후': ['hu'], '화': ['hua'], '화이': ['huai'],
+  '환': ['huan'], '황': ['huang'], '후이': ['hui'], '훼이': ['hui'], '훈': ['hun'], '훠': ['huo'],
+  '지': ['ji', 'zhi'], '찌': ['ji', 'zhi'], '자': ['jia', 'zha', 'za'], '쟈': ['jia'], '쨔': ['jia'],
+  '젠': ['jian'], '졘': ['jian'], '장': ['jiang', 'zhang', 'zang'], '쟝': ['jiang'], '자오': ['jiao', 'zhao', 'zao'], '쟈오': ['jiao'],
+  '제': ['jie', 'zhe'], '졔': ['jie'], '지에': ['jie'], '진': ['jin'], '찐': ['jin'], '징': ['jing'], '찡': ['jing'],
+  '주': ['ju', 'zhu', 'zu'], '쥐': ['ju'], '쮜': ['ju'], '줴': ['jue'], '쥔': ['jun'], '지우': ['jiu'], '지오': ['jiu'],
+  '카': ['ka'], '카이': ['kai'], '칸': ['kan'], '캉': ['kang'], '카오': ['kao'], '커': ['ke'], '컨': ['ken'], '컹': ['keng'],
+  '쿵': ['kong'], '코우': ['kou'], '쿠': ['ku'], '콰': ['kua'], '콰이': ['kuai'], '콴': ['kuan'], '쾅': ['kuang'], '퀘이': ['kui'], '쿤': ['kun'], '쿼': ['kuo'],
+  '라': ['la'], '라이': ['lai'], '란': ['lan'], '랑': ['lang'], '라오': ['lao'], '러': ['le'], '레이': ['lei'], '렁': ['leng'],
+  '리': ['li'], '랴': ['lia'], '롄': ['lian'], '량': ['liang'], '랴오': ['liao'], '례': ['lie'], '린': ['lin'], '링': ['ling'],
+  '류': ['liu'], '리우': ['liu'], '룽': ['long'], '로우': ['lou'], '루': ['lu', 'lv'], '뤼': ['lv'], '롼': ['luan'], '룬': ['lun'], '뤄': ['luo'],
+  '마': ['ma'], '마이': ['mai'], '만': ['man'], '망': ['mang'], '마오': ['mao'], '머': ['me'], '메이': ['mei'], '먼': ['men'],
+  '멍': ['meng'], '미': ['mi'], '몐': ['mian'], '먀오': ['miao'], '몌': ['mie'], '민': ['min'], '밍': ['ming'], '모': ['mo'], '모우': ['mou'], '무': ['mu'],
+  '나': ['na'], '나이': ['nai'], '난': ['nan'], '낭': ['nang'], '나오': ['nao'], '너': ['ne'], '네이': ['nei'], '넌': ['nen'],
+  '넝': ['neng'], '니': ['ni'], '녠': ['nian'], '냥': ['niang'], '냐오': ['niao'], '녜': ['nie'], '닌': ['nin'], '닝': ['ning'],
+  '뉴': ['niu'], '니우': ['niu'], '눙': ['nong'], '누': ['nu'], '뉘': ['nv'], '놘': ['nuan'], '눠': ['nuo'],
+  '오': ['o', 'ou'], '어우': ['ou'],
+  '파이': ['pai'], '피': ['pi'], '폔': ['pian'], '퍄오': ['piao'], '펴': ['pie'], '핀': ['pin'], '핑': ['ping'],
+  '치아': ['qia'], '쳰': ['qian'], '치엔': ['qian'], '창': ['qiang', 'chang'], '챵': ['qiang'], '챠오': ['qiao'],
+  '쳬': ['qie'], '친': ['qin'], '칭': ['qing'], '충': ['qiong', 'chong'], '치우': ['qiu'], '취': ['qu'], '츄': ['qu'], '취안': ['quan'], '췐': ['quan'], '취에': ['que'], '췬': ['qun'],
+  '란': ['ran', 'lan'], '랑': ['rang', 'lang'], '라오': ['rao', 'lao'], '러': ['re', 'le'], '런': ['ren'], '렁': ['reng', 'leng'],
+  '르': ['ri'], '룽': ['rong', 'long'], '로우': ['rou', 'lou'], '루': ['ru', 'lu'], '롼': ['ruan', 'luan'], '루이': ['rui'], '룬': ['run', 'lun'], '뤄': ['ruo', 'luo'],
+  '사': ['sa', 'sha'], '사이': ['sai'], '산': ['san', 'shan'], '상': ['shang', 'sang'], '쌍': ['shang'],
+  '사오': ['sao', 'shao'], '샤오': ['xiao', 'shao'], '서': ['se', 'she'], '셔': ['she'], '선': ['sen', 'shen'], '션': ['shen'],
+  '성': ['seng', 'sheng'], '셩': ['sheng'], '쓰': ['shi', 'si'], '스': ['shi', 'si'], '시': ['xi', 'shi', 'si'],
+  '쇼우': ['shou'], '서우': ['shou', 'sou'], '수': ['shu', 'su'], '슈': ['shu', 'xu'], '슈아': ['shua'], '슈아이': ['shuai'],
+  '슈안': ['shuan'], '슈앙': ['shuang'], '쉐이': ['shui', 'shei'], '수이': ['shui', 'sui'], '슌': ['shun'], '슈오': ['shuo'], '숴': ['shuo'],
+  '숭': ['song'], '쑤': ['su'], '쏸': ['suan'], '쑨': ['sun'], '숴': ['suo', 'shuo'],
+  '타': ['ta'], '타이': ['tai'], '탄': ['tan'], '탕': ['tang'], '타오': ['tao'], '터': ['te'], '텅': ['teng'],
+  '티': ['ti'], '톄': ['tie'], '톈': ['tian'], '티엔': ['tian'], '탸오': ['tiao'], '팅': ['ting'], '퉁': ['tong'],
+  '토우': ['tou'], '투': ['tu'], '퇀': ['tuan'], '투이': ['tui'], '퇴이': ['tui'], '툰': ['tun'], '퉈': ['tuo'],
+  '와': ['wa'], '와이': ['wai'], '완': ['wan'], '왕': ['wang'], '웨이': ['wei'], '원': ['wen'], '웡': ['weng'], '워': ['wo'], '우': ['wu'],
+  '샤': ['xia'], '셴': ['xian'], '시엔': ['xian'], '샹': ['xiang'], '시앙': ['xiang'], '셰': ['xie'], '쎼': ['xie'],
+  '신': ['xin'], '싱': ['xing'], '슝': ['xiong'], '시우': ['xiu'], '슈': ['xu', 'shu'], '쉬': ['xu'], '쉬안': ['xuan'], '쒄': ['xuan'], '쉐': ['xue'], '쉬에': ['xue'], '쉰': ['xun'],
+  '야': ['ya'], '옌': ['yan'], '이엔': ['yan'], '양': ['yang'], '야오': ['yao'], '예': ['ye'], '이': ['yi'], '인': ['yin'], '잉': ['ying'],
+  '융': ['yong'], '용': ['yong'], '요우': ['you'], '여우': ['you'], '유': ['you', 'yu'], '위': ['yu'], '위안': ['yuan'], '왠': ['yuan'], '위에': ['yue'], '웨': ['yue'], '윈': ['yun'],
+  '짜': ['za', 'zha'], '짜이': ['zai', 'zhai'], '재': ['zai'], '짠': ['zan', 'zhan'], '짱': ['zang', 'zhang'], '짜오': ['zao', 'zhao'],
+  '저': ['zhe', 'ze'], '쩌': ['zhe', 'ze'], '전': ['zhen', 'zen'], '쩐': ['zhen', 'zen'], '정': ['zheng', 'zeng'], '쩡': ['zheng', 'zeng'],
+  '즈': ['zhi', 'zi'], '쯔': ['zhi', 'zi'], '중': ['zhong', 'zong'], '쫑': ['zhong', 'zong'], '저우': ['zhou', 'zou'], '쩌우': ['zhou', 'zou'],
+  '쭈': ['zhu', 'zu'], '주아': ['zhua'], '주아이': ['zhuai'], '주안': ['zhuan', 'zuan'], '주앙': ['zhuang'], '주이': ['zhui', 'zui'], '준': ['zhun', 'zun'], '주오': ['zhuo', 'zuo'], '줘': ['zhuo', 'zuo']
+};
+
+function expandKoreanPhoneticToPinyins(korText) {
+  const clean = String(korText || '').replace(/\s+/g, '');
+  if (!clean || !/^[가-힣]+$/.test(clean)) return [];
+
+  // 1) 전체가 단일 음절 매핑에 있는 경우 (예: "쓰", "처", "워", "하오")
+  if (KOR_PHONETIC_TO_PINYIN[clean]) {
+    return [KOR_PHONETIC_TO_PINYIN[clean]];
+  }
+
+  // 2) 다음절 한글 발음 분절 (예: "워쓰" -> ["워", "쓰"], "니하오" -> ["니", "하오"])
+  const segments = [];
+  let i = 0;
+  while (i < clean.length) {
+    if (i + 2 <= clean.length && KOR_PHONETIC_TO_PINYIN[clean.slice(i, i + 2)]) {
+      segments.push(KOR_PHONETIC_TO_PINYIN[clean.slice(i, i + 2)]);
+      i += 2;
+    } else if (KOR_PHONETIC_TO_PINYIN[clean[i]]) {
+      segments.push(KOR_PHONETIC_TO_PINYIN[clean[i]]);
+      i += 1;
+    } else {
+      return [];
+    }
+  }
+  return segments;
+}
+
 /**
  * Make Me a Hanzi (MMAH) 9,500자 획순 벡터 손글씨 인식 모델 비동기 선로딩
+ * looseness=0.38 설정으로 흘려쓰기·획 연결·비정자 필기도 유연하게 허용합니다.
  */
 export function preloadHandwritingModel() {
   if (mmahMatcher) return Promise.resolve(true);
@@ -24,7 +118,7 @@ export function preloadHandwritingModel() {
       window.HanziLookup.init('mmah', './vendor/mmah.json', (ok) => {
         if (ok && window.HanziLookup.data && window.HanziLookup.data.mmah) {
           try {
-            mmahMatcher = new window.HanziLookup.Matcher('mmah');
+            mmahMatcher = new window.HanziLookup.Matcher('mmah', 0.38);
             resolve(true);
             return;
           } catch {}
@@ -215,10 +309,16 @@ export function queryLocalDictionary(rawQuery, allHanzi) {
     };
   }
 
-  // 3) 한국어 뜻·훈음 또는 알파벳 병음 검색 (예: "배우다", "배울 학", "학교", "xue")
+  // 3) 한국어 뜻·훈음, 알파벳 병음, 또는 중국어 한글 음차("쓰", "워쓰", "처", "니하오") 검색
   const lower = q.toLowerCase();
   const exactMatches = [];
+  const phoneticMatches = [];
   const partialMatches = [];
+  const seenTextIds = new Set();
+
+  // 3-A) 한글 음차(중국어 발음) 매칭 (예: "쓰" -> shi/si, "처" -> che, "워쓰" -> wo + shi)
+  const phoneticSegments = expandKoreanPhoneticToPinyins(q);
+  const singlePhoneticSet = phoneticSegments.length === 1 ? new Set(phoneticSegments[0]) : null;
 
   for (const h of allHanzi) {
     const pyPlain = stripPinyinTone(h.pinyin);
@@ -233,14 +333,41 @@ export function queryLocalDictionary(rawQuery, allHanzi) {
       h.pinyin.toLowerCase() === lower ||
       wMean === q
     ) {
-      exactMatches.push(h);
+      if (!seenTextIds.has(h.id)) {
+        seenTextIds.add(h.id);
+        exactMatches.push(h);
+      }
+    } else if (singlePhoneticSet && singlePhoneticSet.has(pyPlain)) {
+      if (!seenTextIds.has(h.id)) {
+        seenTextIds.add(h.id);
+        phoneticMatches.push(h);
+      }
     } else if (
       hun.includes(q) ||
       mean.includes(q) ||
       wMean.includes(q) ||
       (lower.length >= 2 && pyPlain.startsWith(lower))
     ) {
-      partialMatches.push(h);
+      if (!seenTextIds.has(h.id)) {
+        seenTextIds.add(h.id);
+        partialMatches.push(h);
+      }
+    }
+  }
+
+  // 다음절 한글 음차 (예: "워쓰" -> 我, 是 / "니하오" -> 你, 好) 각 음절별 대표 한자 상위 매칭
+  if (phoneticSegments.length >= 2) {
+    for (const pyList of phoneticSegments) {
+      const segSet = new Set(pyList);
+      let added = 0;
+      for (const h of allHanzi) {
+        if (segSet.has(stripPinyinTone(h.pinyin)) && !seenTextIds.has(h.id)) {
+          seenTextIds.add(h.id);
+          phoneticMatches.push(h);
+          added++;
+          if (added >= 6) break;
+        }
+      }
     }
   }
 
@@ -249,7 +376,7 @@ export function queryLocalDictionary(rawQuery, allHanzi) {
     query: q,
     symbolHit: null,
     sentenceBreakdown: null,
-    results: [...exactMatches, ...partialMatches].slice(0, 60)
+    results: [...exactMatches, ...phoneticMatches, ...partialMatches].slice(0, 60)
   };
 }
 
@@ -451,21 +578,46 @@ export function recognizeHandwrittenChar(strokesPolylines, canvasSize, { targetS
 
       if (rawMatches.length) {
         const tradMap = dictIndex?.byTrad || null;
-        const seen = new Set();
-        const scored = [];
+        const scoreMap = new Map();
 
+        // (A) 유연한 획순 벡터 모델(MMAH looseness=0.38) 점수 반영
         for (const m of rawMatches) {
           const ch = m.character;
-          if (!ch || seen.has(ch)) continue;
-          seen.add(ch);
-          const inTwDict = Boolean(tradMap && tradMap.has(ch));
-          const dictEntry = inTwDict ? tradMap.get(ch) : null;
-          // 대만 표준 번체·초등 저학년 한자 우선 부스팅 (상·하·차·학 등 기본 한자 1순위 보장)
-          const levelBoost = dictEntry ? Math.max(0.04, 0.14 - (dictEntry.level - 1) * 0.015) : 0;
+          if (!ch) continue;
+          const prev = scoreMap.get(ch) || { mmah: 0, shape: 0, isZhuyin: false };
+          prev.mmah = Math.max(prev.mmah, Math.max(0, Math.min(1, m.score || 0)));
+          scoreMap.set(ch, prev);
+        }
+
+        // (B) 획순·연결필기 무관 2D 형상(Spatial+HOG) 앙상블 점수 합산 (흘려쓰기·획순 오류 보완!)
+        const shapeHits = recognizeWithBitmapFallback(strokesPolylines, canvasSize, {
+          targetScope: 'hanzi',
+          topK: 28
+        });
+        for (const sh of shapeHits) {
+          if (!sh.char) continue;
+          const prev = scoreMap.get(sh.char) || { mmah: 0, shape: 0, isZhuyin: false };
+          // shape score는 대략 0.45~1.05 범위이므로 0..1로 정규화
+          prev.shape = Math.max(prev.shape, Math.max(0, Math.min(1, sh.score)));
+          scoreMap.set(sh.char, prev);
+        }
+
+        const scored = [];
+        for (const [ch, st] of scoreMap.entries()) {
+          const dictEntry = tradMap ? tradMap.get(ch) : null;
+          const inTwDict = Boolean(dictEntry);
+          const levelBoost = dictEntry ? Math.max(0.05, 0.16 - (dictEntry.level - 1) * 0.018) : 0;
+          // 두 모델 모두 높으면 시너지, 흘려써서 획순이 틀어져도 형상 점수로 구제!
+          const combined =
+            st.mmah > 0 && st.shape > 0
+              ? st.mmah * 0.56 + st.shape * 0.44 + 0.06
+              : st.mmah > 0
+                ? st.mmah * 0.88
+                : st.shape * 0.78;
           scored.push({
             char: ch,
             isZhuyin: false,
-            score: (m.score || 0) + levelBoost,
+            score: combined + levelBoost,
             inDict: inTwDict
           });
         }
@@ -477,8 +629,7 @@ export function recognizeHandwrittenChar(strokesPolylines, canvasSize, { targetS
             topK: 2
           });
           for (const z of zyFallback) {
-            if (z.score > 0.78 && !seen.has(z.char)) {
-              seen.add(z.char);
+            if (z.score > 0.78 && !scoreMap.has(z.char)) {
               scored.push({ char: z.char, isZhuyin: true, score: z.score * 0.72, inDict: true });
             }
           }

@@ -10,7 +10,7 @@ import {
   BUILTIN_HANZI,
   HANZI_LEVELS,
   HANZI_MILESTONES
-} from './data/hanziData.js?v=16';
+} from './data/hanziData.js?v=17';
 import {
   speakMandarin,
   playPingPongComparison,
@@ -22,7 +22,7 @@ import {
   registerChunkAudioMap,
   VoiceRecorder,
   FreeMandarinSpeechListener
-} from './services/audioService.js?v=16';
+} from './services/audioService.js?v=17';
 import {
   checkServerGeminiStatus,
   hasActiveAiKey,
@@ -31,7 +31,7 @@ import {
   evaluateFreeSpeechFeedback
 } from './services/geminiCoach.js';
 import { StrokeTracePad } from './services/strokeTracer.js';
-import { buildDictionaryIndex, queryLocalDictionary, recognizeHandwrittenChar, preloadHandwritingModel } from './services/dictService.js?v=16';
+import { buildDictionaryIndex, queryLocalDictionary, recognizeHandwrittenChar, preloadHandwritingModel } from './services/dictService.js?v=17';
 import { ROOT_PICTOGRAM_SVGS } from './data/pictogramData.js';
 import { HANZI_ETYMOLOGY, PHONETIC_FAMILIES, RADICAL_FAMILIES } from './data/etymologyData.js';
 import { getCharacterVisualScene } from './services/visualSceneEngine.js';
