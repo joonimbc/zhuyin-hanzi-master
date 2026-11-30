@@ -23,6 +23,7 @@
   --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
   --shadow-md: 0 10px 26px rgba(79, 70, 229, 0.1);
   --zh-font: 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', 'Apple SD Gothic Neo', sans-serif;
+  --kai-font: 'BiauKai', 'DFKai-SB', 'Kaiti TC', 'STKaiti', 'PingFang TC', 'Noto Sans TC', serif;
   --ui-font: 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', system-ui, -apple-system, sans-serif;
 }
 
@@ -822,9 +823,9 @@ html, body {
 }
 
 .tw-hanzi-main {
-  font-family: var(--zh-font);
+  font-family: var(--kai-font);
   font-size: 76px;
-  font-weight: 800;
+  font-weight: 500;
   line-height: 1;
   color: var(--text-main);
 }

@@ -126,8 +126,10 @@ function resolveStaticAudioUrl(text) {
   // 1) 단일 글자(한자 2,592자 또는 주음부호 37자)
   const chars = Array.from(clean);
   if (chars.length === 1) {
-    const hex = chars[0].codePointAt(0).toString(16).padStart(4, '0');
-    const url = `./audio/${g}/u${hex}.mp3`;
+    const cp = chars[0].codePointAt(0);
+    const hex = cp.toString(16).padStart(4, '0');
+    const qs = cp >= 0x3100 && cp <= 0x312f ? '?v=2' : '';
+    const url = `./audio/${g}/u${hex}.mp3${qs}`;
     return missingAudioUrls.has(url) ? null : url;
   }
 

@@ -24,7 +24,7 @@ import {
   registerExtraAudioMap,
   VoiceRecorder,
   FreeMandarinSpeechListener
-} from './services/audioService.js?v=21';
+} from './services/audioService.js?v=23';
 import {
   checkServerGeminiStatus,
   hasActiveAiKey,
