@@ -53,6 +53,7 @@ const SPEED_RATE_MAP = {
   xslow: 0.68
 };
 const chunkAudioIdMap = new Map();
+const extraAudioIdMap = new Map();
 const missingAudioUrls = new Set();
 
 function loadAudioPrefs() {
@@ -108,12 +109,21 @@ export function registerChunkAudioMap(chunks = []) {
   }
 }
 
+export function registerExtraAudioMap(mapObj = {}) {
+  extraAudioIdMap.clear();
+  for (const [text, aid] of Object.entries(mapObj || {})) {
+    if (text && aid) {
+      extraAudioIdMap.set(String(text).trim(), String(aid));
+    }
+  }
+}
+
 function resolveStaticAudioUrl(text) {
   const clean = String(text || '').trim();
   if (!clean) return null;
   const g = audioPrefs.gender === 'male' ? 'm' : 'f';
 
-  // 1) 단일 글자(한자 2,500자 또는 주음부호 37자)
+  // 1) 단일 글자(한자 2,592자 또는 주음부호 37자)
   const chars = Array.from(clean);
   if (chars.length === 1) {
     const hex = chars[0].codePointAt(0).toString(16).padStart(4, '0');
@@ -121,7 +131,14 @@ function resolveStaticAudioUrl(text) {
     return missingAudioUrls.has(url) ? null : url;
   }
 
-  // 2) 대만 실전 청크 100문장
+  // 2) 대만 교과서 1학년 본문 문장 & 핵심 어휘 AI MP3
+  const extraId = extraAudioIdMap.get(clean);
+  if (extraId) {
+    const url = `./audio/${g}/${extraId}.mp3`;
+    return missingAudioUrls.has(url) ? null : url;
+  }
+
+  // 3) 대만 실전 청크 100문장
   const chunkId = chunkAudioIdMap.get(clean);
   if (chunkId) {
     const url = `./audio/${g}/c_${chunkId}.mp3`;

@@ -21,9 +21,10 @@ import {
   setVoiceGender,
   cycleSpeechSpeed,
   registerChunkAudioMap,
+  registerExtraAudioMap,
   VoiceRecorder,
   FreeMandarinSpeechListener
-} from './services/audioService.js?v=20';
+} from './services/audioService.js?v=21';
 import {
   checkServerGeminiStatus,
   hasActiveAiKey,
@@ -39,6 +40,7 @@ import { getCharacterVisualScene } from './services/visualSceneEngine.js';
 import { CHUNK_CATEGORIES, TAIWAN_CHUNKS } from './data/chunkData.js';
 import { TEXTBOOK_PUBLISHERS, TEXTBOOK_LESSONS } from './data/textbookData.js?v=19';
 import { getOrBuildLessonPassage } from './data/textbookPassages.js?v=19';
+import { TEXTBOOK_AUDIO_MAP } from './data/textbookAudioMap.js?v=21';
 
 const STORAGE_STATE_KEY = 'bopomofo_hanzi_app_state_v1';
 
@@ -4334,6 +4336,7 @@ function syncAudioHeaderButtons() {
 
 async function init() {
   registerChunkAudioMap(TAIWAN_CHUNKS);
+  registerExtraAudioMap(TEXTBOOK_AUDIO_MAP);
   buildDictionaryIndex(getAllHanzi());
   preloadHandwritingModel();
   syncDeviceLayoutMode();
