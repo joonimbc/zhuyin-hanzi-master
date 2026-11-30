@@ -16,6 +16,10 @@ import {
   playPingPongComparison,
   playAudioUrlAsync,
   stopAllPlayback,
+  getAudioPrefs,
+  setVoiceGender,
+  cycleSpeechSpeed,
+  registerChunkAudioMap,
   VoiceRecorder,
   FreeMandarinSpeechListener
 } from './services/audioService.js';
@@ -3749,7 +3753,24 @@ function setupEvents() {
   });
 }
 
+function syncAudioHeaderButtons() {
+  const prefs = getAudioPrefs();
+  const genderBtn = document.getElementById('btnToggleVoiceGender');
+  const speedBtn = document.getElementById('btnToggleSpeechSpeed');
+  if (genderBtn) {
+    const isMale = prefs.gender === 'male';
+    genderBtn.textContent = isMale ? '👨 남' : '👩 여';
+    genderBtn.classList.toggle('male', isMale);
+  }
+  if (speedBtn) {
+    const labelMap = { normal: '🔊 보통', slow: '🐢 느림', xslow: '🐌 초느림' };
+    speedBtn.textContent = labelMap[prefs.speed] || '🔊 보통';
+    speedBtn.classList.toggle('slow', prefs.speed !== 'normal');
+  }
+}
+
 async function init() {
+  registerChunkAudioMap(TAIWAN_CHUNKS);
   syncDeviceLayoutMode();
   let resizeTimer = null;
   const handleViewportChange = () => {
@@ -3759,7 +3780,30 @@ async function init() {
   window.addEventListener('resize', handleViewportChange, { passive: true });
   window.addEventListener('orientationchange', handleViewportChange, { passive: true });
 
+  document.getElementById('btnToggleVoiceGender')?.addEventListener('click', () => {
+    const cur = getAudioPrefs();
+    const next = setVoiceGender(cur.gender === 'male' ? 'female' : 'male');
+    syncAudioHeaderButtons();
+    showToast(
+      next.gender === 'male'
+        ? '👨 대만 남자 원어민 AI 음성으로 전환되었습니다'
+        : '👩 대만 여자 원어민 AI 음성으로 전환되었습니다'
+    );
+  });
+
+  document.getElementById('btnToggleSpeechSpeed')?.addEventListener('click', () => {
+    const next = cycleSpeechSpeed();
+    syncAudioHeaderButtons();
+    const msgMap = {
+      normal: '🔊 기본 또렷한 속도로 재생합니다',
+      slow: '🐢 천천히(0.82배) 속도로 재생합니다',
+      xslow: '🐌 아주 천천히(0.68배) 속도로 재생합니다'
+    };
+    showToast(msgMap[next.speed] || msgMap.normal);
+  });
+
   setupEvents();
+  syncAudioHeaderButtons();
   syncInstallHeaderButton();
   render();
   setTimeout(() => renderInstallBannerIfNeeded(), 900);

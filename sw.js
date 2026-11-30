@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bopomofo-hanzi-v13';
+const CACHE_NAME = 'bopomofo-hanzi-v14';
 const ASSETS = [
   '/',
   '/manifest.webmanifest',

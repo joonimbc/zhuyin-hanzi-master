@@ -43,7 +43,132 @@ const ZHUYIN_TTS_FALLBACK_CHAR = {
 
 let cachedVoice = null;
 let activeUserAudio = null;
+let activeNativeAudio = null;
 let pingPongSessionId = 0;
+
+const AUDIO_PREFS_KEY = 'bopomofo_hanzi_audio_prefs_v1';
+const SPEED_RATE_MAP = {
+  normal: 1.0,
+  slow: 0.82,
+  xslow: 0.68
+};
+const chunkAudioIdMap = new Map();
+const missingAudioUrls = new Set();
+
+function loadAudioPrefs() {
+  try {
+    const raw = localStorage.getItem(AUDIO_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        gender: parsed.gender === 'male' ? 'male' : 'female',
+        speed: SPEED_RATE_MAP[parsed.speed] ? parsed.speed : 'normal'
+      };
+    }
+  } catch {}
+  return { gender: 'female', speed: 'normal' };
+}
+
+let audioPrefs = loadAudioPrefs();
+
+function saveAudioPrefs() {
+  try {
+    localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify(audioPrefs));
+  } catch {}
+}
+
+export function getAudioPrefs() {
+  return { ...audioPrefs };
+}
+
+export function setVoiceGender(gender) {
+  audioPrefs.gender = gender === 'male' ? 'male' : 'female';
+  saveAudioPrefs();
+  return getAudioPrefs();
+}
+
+export function setSpeechSpeed(speed) {
+  audioPrefs.speed = SPEED_RATE_MAP[speed] ? speed : 'normal';
+  saveAudioPrefs();
+  return getAudioPrefs();
+}
+
+export function cycleSpeechSpeed() {
+  const order = ['normal', 'slow', 'xslow'];
+  const next = order[(order.indexOf(audioPrefs.speed) + 1) % order.length];
+  return setSpeechSpeed(next);
+}
+
+export function registerChunkAudioMap(chunks = []) {
+  chunkAudioIdMap.clear();
+  for (const c of chunks) {
+    if (c && c.trad && c.id) {
+      chunkAudioIdMap.set(String(c.trad).trim(), String(c.id));
+    }
+  }
+}
+
+function resolveStaticAudioUrl(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return null;
+  const g = audioPrefs.gender === 'male' ? 'm' : 'f';
+
+  // 1) 단일 글자(한자 2,500자 또는 주음부호 37자)
+  const chars = Array.from(clean);
+  if (chars.length === 1) {
+    const hex = chars[0].codePointAt(0).toString(16).padStart(4, '0');
+    const url = `./audio/${g}/u${hex}.mp3`;
+    return missingAudioUrls.has(url) ? null : url;
+  }
+
+  // 2) 대만 실전 청크 100문장
+  const chunkId = chunkAudioIdMap.get(clean);
+  if (chunkId) {
+    const url = `./audio/${g}/c_${chunkId}.mp3`;
+    return missingAudioUrls.has(url) ? null : url;
+  }
+
+  return null;
+}
+
+function computeAudioPlaybackRate(requestedRate = 0.85) {
+  const prefMult = SPEED_RATE_MAP[audioPrefs.speed] || 1.0;
+  // '느리게' 버튼(rate <= 0.72) 클릭 시 추가로 더 천천히 재생
+  const slowBtnMult = requestedRate <= 0.72 ? 0.78 : 1.0;
+  return Math.max(0.55, Math.min(1.2, Number((prefMult * slowBtnMult).toFixed(2))));
+}
+
+function playStaticAudioClip(url, playbackRate = 1.0) {
+  return new Promise((resolve) => {
+    const audio = new Audio(url);
+    audio.playsInline = true;
+    audio.preservesPitch = true;
+    if ('webkitPreservesPitch' in audio) {
+      audio.webkitPreservesPitch = true;
+    }
+    audio.playbackRate = playbackRate;
+    activeNativeAudio = audio;
+
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (activeNativeAudio === audio) activeNativeAudio = null;
+      resolve(ok);
+    };
+
+    audio.onended = () => finish(true);
+    audio.onerror = () => {
+      missingAudioUrls.add(url);
+      finish(false);
+    };
+    setTimeout(() => finish(true), 12000);
+
+    audio.play().catch(() => {
+      finish(false);
+    });
+  });
+}
 
 function selectMandarinVoice() {
   if (!('speechSynthesis' in window)) return null;
@@ -72,6 +197,13 @@ export function stopAllPlayback() {
   if ('speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }
+  if (activeNativeAudio) {
+    try {
+      activeNativeAudio.pause();
+      activeNativeAudio.currentTime = 0;
+    } catch {}
+    activeNativeAudio = null;
+  }
   if (activeUserAudio) {
     try {
       activeUserAudio.pause();
@@ -81,12 +213,10 @@ export function stopAllPlayback() {
   }
 }
 
-export function speakMandarin(text, { rate = 0.85, isIsolatedSymbol = false } = {}) {
+function speakWithWebSpeech(text, { rate = 0.85, isIsolatedSymbol = false } = {}) {
   if (!('speechSynthesis' in window)) {
     return { ok: false, reason: '이 브라우저는 음성 합성(TTS)을 지원하지 않습니다.' };
   }
-
-  stopAllPlayback();
 
   const voice = cachedVoice || selectMandarinVoice();
   let utterText = text;
@@ -94,17 +224,44 @@ export function speakMandarin(text, { rate = 0.85, isIsolatedSymbol = false } = 
     utterText = ZHUYIN_TTS_FALLBACK_CHAR[text];
   }
 
+  const prefMult = SPEED_RATE_MAP[audioPrefs.speed] || 1.0;
+  const effectiveRate = Math.max(0.45, Math.min(1.1, rate * prefMult));
+
   const utterance = new SpeechSynthesisUtterance(utterText);
   utterance.lang = voice ? voice.lang : 'zh-TW';
   if (voice) utterance.voice = voice;
-  utterance.rate = rate;
-  utterance.pitch = 1.0;
+  utterance.rate = effectiveRate;
+  utterance.pitch = audioPrefs.gender === 'male' ? 0.86 : 1.0;
 
   window.speechSynthesis.speak(utterance);
   return { ok: true };
 }
 
-export function speakMandarinAsync(text, { rate = 0.85, isIsolatedSymbol = false } = {}) {
+export function speakMandarin(text, { rate = 0.85, isIsolatedSymbol = false } = {}) {
+  stopAllPlayback();
+
+  const staticUrl = resolveStaticAudioUrl(text);
+  if (staticUrl) {
+    const playbackRate = computeAudioPlaybackRate(rate);
+    playStaticAudioClip(staticUrl, playbackRate).then((played) => {
+      if (!played) {
+        speakWithWebSpeech(text, { rate, isIsolatedSymbol });
+      }
+    });
+    return { ok: true, source: 'ai-mp3' };
+  }
+
+  return speakWithWebSpeech(text, { rate, isIsolatedSymbol });
+}
+
+export async function speakMandarinAsync(text, { rate = 0.85, isIsolatedSymbol = false } = {}) {
+  const staticUrl = resolveStaticAudioUrl(text);
+  if (staticUrl) {
+    const playbackRate = computeAudioPlaybackRate(rate);
+    const played = await playStaticAudioClip(staticUrl, playbackRate);
+    if (played) return { ok: true, source: 'ai-mp3' };
+  }
+
   return new Promise((resolve) => {
     if (!('speechSynthesis' in window)) {
       resolve({ ok: false });
@@ -125,15 +282,18 @@ export function speakMandarinAsync(text, { rate = 0.85, isIsolatedSymbol = false
       resolve({ ok });
     };
 
+    const prefMult = SPEED_RATE_MAP[audioPrefs.speed] || 1.0;
+    const effectiveRate = Math.max(0.45, Math.min(1.1, rate * prefMult));
+
     const utterance = new SpeechSynthesisUtterance(utterText);
     utterance.lang = voice ? voice.lang : 'zh-TW';
     if (voice) utterance.voice = voice;
-    utterance.rate = rate;
-    utterance.pitch = 1.0;
+    utterance.rate = effectiveRate;
+    utterance.pitch = audioPrefs.gender === 'male' ? 0.86 : 1.0;
     utterance.onend = () => finish(true);
     utterance.onerror = () => finish(false);
 
-    const maxWaitMs = Math.max(1800, Math.round((utterText.length * 460) / Math.max(0.5, rate)) + 900);
+    const maxWaitMs = Math.max(1800, Math.round((utterText.length * 460) / Math.max(0.5, effectiveRate)) + 900);
     setTimeout(() => finish(true), maxWaitMs);
 
     window.speechSynthesis.speak(utterance);
