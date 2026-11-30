@@ -37,7 +37,8 @@ import { ROOT_PICTOGRAM_SVGS } from './data/pictogramData.js';
 import { HANZI_ETYMOLOGY, PHONETIC_FAMILIES, RADICAL_FAMILIES } from './data/etymologyData.js';
 import { getCharacterVisualScene } from './services/visualSceneEngine.js';
 import { CHUNK_CATEGORIES, TAIWAN_CHUNKS } from './data/chunkData.js';
-import { TEXTBOOK_PUBLISHERS, TEXTBOOK_LESSONS } from './data/textbookData.js?v=18';
+import { TEXTBOOK_PUBLISHERS, TEXTBOOK_LESSONS } from './data/textbookData.js?v=19';
+import { getOrBuildLessonPassage } from './data/textbookPassages.js?v=19';
 
 const STORAGE_STATE_KEY = 'bopomofo_hanzi_app_state_v1';
 
@@ -118,6 +119,9 @@ const ui = {
   textbookPub: 'k', // 'k' (康軒) | 'n' (南一) | 'h' (翰林)
   textbookGrade: 1, // 1..6
   textbookLessonIdx: null, // null = 단원 목록, number = 선택된 단원 연습 화면
+  textbookShowZhuyin: true,
+  textbookCustomMode: false, // true = 내 본문 붙여넣기 연습장
+  textbookCustomActiveId: null,
   textbookPlaySession: 0,
   hanziLevelFilter: 'goal', // 'goal' (현재 목표 N자 범위) | 'all' (2,500자 전체) | 'unlearned' | 'review' | 1..6 (초등 1~6학년)
   hanziInitialFilter: 'all',
@@ -997,13 +1001,155 @@ function renderHanziSplitTraceView() {
   `;
 }
 
+const CUSTOM_PASSAGES_KEY = 'bopomofo_hanzi_custom_passages_v1';
+
+function loadCustomPassages() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_PASSAGES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomPassages(list) {
+  try {
+    localStorage.setItem(CUSTOM_PASSAGES_KEY, JSON.stringify(list));
+  } catch {}
+}
+
+let cachedTradCharMap = null;
 function getHanziByTradChar(ch) {
-  return getAllHanzi().find((h) => h.trad === ch) || null;
+  const all = getAllHanzi();
+  if (!cachedTradCharMap || cachedTradCharMap.size !== all.length) {
+    cachedTradCharMap = new Map();
+    for (const h of all) {
+      if (!cachedTradCharMap.has(h.trad)) cachedTradCharMap.set(h.trad, h);
+    }
+  }
+  return cachedTradCharMap.get(ch) || null;
+}
+
+function splitChineseSentences(rawText) {
+  const cleaned = String(rawText || '').trim();
+  if (!cleaned) return [];
+  const rawLines = cleaned
+    .split(/\n+/)
+    .flatMap((line) => line.split(/(?<=[。！？!?])/))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return rawLines.slice(0, 60);
+}
+
+function renderRubyAnnotatedSentence(zhText, { showZhuyin = true } = {}) {
+  const chars = Array.from(String(zhText || ''));
+  return chars
+    .map((ch) => {
+      const code = ch.codePointAt(0) || 0;
+      const isHanzi = (code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf);
+      if (!isHanzi) {
+        return `<span class="passage-punct zh-font">${escapeHtml(ch)}</span>`;
+      }
+      const entry = getHanziByTradChar(ch);
+      const zy = entry ? entry.zhuyin : '';
+      return `
+        <button type="button" class="passage-char-tok" data-action="tb-inspect-char" data-char="${escapeHtml(ch)}">
+          ${showZhuyin ? `<span class="passage-char-zy zh-font">${escapeHtml(zy || '·')}</span>` : ''}
+          <span class="passage-char-hz zh-font">${escapeHtml(ch)}</span>
+        </button>`;
+    })
+    .join('');
 }
 
 function getTextbookGradeLessons(pub, grade) {
   const all = TEXTBOOK_LESSONS[pub] || [];
   return all.filter((les) => les.g === grade);
+}
+
+function renderCustomPassageStudio(modeBar, pubTabs) {
+  const saved = loadCustomPassages();
+  const active =
+    saved.find((p) => p.id === ui.textbookCustomActiveId) || saved[0] || null;
+  const sentences = active ? splitChineseSentences(active.text) : [];
+
+  return `
+    ${modeBar}
+    ${pubTabs}
+
+    <section class="card" style="padding:16px 18px;">
+      <div class="section-title">
+        <span>📝 내 본문 붙여넣기 연습장 (자동 주음 루비 · 낭독)</span>
+        <button type="button" class="chip-action ${ui.textbookShowZhuyin ? 'active' : ''}" data-action="tb-toggle-zhuyin">
+          ${ui.textbookShowZhuyin ? '👁️ 주음 ON' : '🙈 주음 숨김'}
+        </button>
+      </div>
+      <p style="margin:-4px 0 10px; font-size:12px; color:var(--text-sub); line-height:1.45;">
+        가지고 계신 대만 교과서 본문이나 동화·기사 텍스트를 붙여넣으면 <strong>모든 한자에 대만 주음부호를 자동으로 달아주고</strong> 문장별 낭독과 한자 터치 학습을 바로 할 수 있습니다. (내 기기에만 저장됨)
+      </p>
+
+      <div class="form-stack">
+        <input id="customPassageTitle" class="custom-passage-input" placeholder="제목 (예: 康軒 1학년 3과 본문)" value="" />
+        <textarea id="customPassageText" class="custom-passage-textarea zh-font" rows="4" placeholder="여기에 대만 번체 중국어 본문을 붙여넣으세요. 예: 今天天氣真好，我和朋友一起去公園玩耍。"></textarea>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="primary-btn" style="flex:1; padding:10px 14px;" data-action="tb-save-custom">
+            ✨ 자동 주음 달기 & 저장
+          </button>
+        </div>
+      </div>
+    </section>
+
+    ${
+      saved.length
+        ? `
+      <div class="pill-tabs" style="margin-top:-4px;">
+        ${saved
+          .map(
+            (p) => `
+          <button type="button" class="pill-btn ${active && active.id === p.id ? 'active' : ''}" data-action="tb-select-custom" data-id="${escapeHtml(p.id)}">
+            📄 ${escapeHtml(p.title)}
+          </button>`
+          )
+          .join('')}
+      </div>`
+        : ''
+    }
+
+    ${
+      active
+        ? `
+      <section class="card" style="padding:16px 18px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <h3 style="margin:0; font-size:17px; font-weight:900;">📖 ${escapeHtml(active.title)}</h3>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button type="button" class="chip-action active" data-action="tb-play-custom-all">▶️ 본문 전체 낭독</button>
+            <button type="button" class="chip-action" data-action="tb-delete-custom" data-id="${escapeHtml(active.id)}">🗑️ 삭제</button>
+          </div>
+        </div>
+        <div class="passage-lines-stack">
+          ${sentences
+            .map(
+              (line, idx) => `
+            <div class="passage-line-card">
+              <div class="passage-ruby-row">${renderRubyAnnotatedSentence(line, { showZhuyin: ui.textbookShowZhuyin })}</div>
+              <div class="passage-line-actions">
+                <span class="badge">${idx + 1}문장</span>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="chip-action" data-action="tb-speak-line" data-text="${escapeHtml(line)}">🔊 듣기</button>
+                  <button type="button" class="chip-action" data-action="tb-speak-line-slow" data-text="${escapeHtml(line)}">🐢 천천히</button>
+                </div>
+              </div>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </section>`
+        : `
+      <div class="card" style="text-align:center; padding:22px 16px; color:var(--text-sub); font-size:13px;">
+        아직 저장된 본문이 없습니다. 위 입력창에 번체 중국어 글을 붙여넣고 <strong>✨ 자동 주음 달기 & 저장</strong>을 눌러보세요!
+      </div>`
+    }
+  `;
 }
 
 function renderTextbookView(modeBar) {
@@ -1014,12 +1160,19 @@ function renderTextbookView(modeBar) {
     <div class="pill-tabs" style="margin-top:-4px;">
       ${TEXTBOOK_PUBLISHERS.map(
         (p) => `
-        <button type="button" class="pill-btn ${ui.textbookPub === p.id ? 'active' : ''}" data-action="tb-pub" data-pub="${p.id}">
+        <button type="button" class="pill-btn ${!ui.textbookCustomMode && ui.textbookPub === p.id ? 'active' : ''}" data-action="tb-pub" data-pub="${p.id}">
           📚 ${escapeHtml(p.name)}
         </button>`
       ).join('')}
+      <button type="button" class="pill-btn ${ui.textbookCustomMode ? 'active' : ''}" data-action="tb-open-custom">
+        📝 내 본문 연습장
+      </button>
     </div>
   `;
+
+  if (ui.textbookCustomMode) {
+    return renderCustomPassageStudio(modeBar, pubTabs);
+  }
 
   const gradeTabs = `
     <div class="pill-tabs" style="margin-top:-6px;">
@@ -1038,6 +1191,7 @@ function renderTextbookView(modeBar) {
   // 단원 상세 연습 화면
   if (ui.textbookLessonIdx !== null && gradeLessons[ui.textbookLessonIdx]) {
     const lesson = gradeLessons[ui.textbookLessonIdx];
+    const passage = getOrBuildLessonPassage(ui.textbookPub, ui.textbookGrade, ui.textbookLessonIdx, lesson);
     const lessonEntries = lesson.c.map(([ch, zy, word, wzy]) => {
       const h = getHanziByTradChar(ch);
       const status = h ? appState.hanziStatus[h.id] || 'new' : 'new';
@@ -1058,7 +1212,7 @@ function renderTextbookView(modeBar) {
           📖 ${escapeHtml(lessonTitle)}
         </h2>
         <p style="margin:0 0 12px; font-size:12.5px; color:var(--text-sub); line-height:1.45;">
-          대만 <strong>${escapeHtml(pubInfo.name)}</strong> ${ui.textbookGrade}학년 실제 단원 생자 ${lessonEntries.length}자와 대표 어휘(語詞)로 바로 듣기·따라쓰기 연습을 할 수 있습니다.
+          ${escapeHtml(passage.subtitle)} · 글자를 누르면 바로 대만 원어민 발음과 뜻이 나옵니다.
         </p>
 
         <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px;">
@@ -1068,17 +1222,48 @@ function renderTextbookView(modeBar) {
           <button type="button" class="soft-btn" style="padding:10px 8px; font-size:12.5px;" data-action="tb-shuffle-lesson">
             🔀 이 과 셔플테스트
           </button>
-          <button type="button" class="soft-btn" style="padding:10px 8px; font-size:12.5px; background:#eef2ff; border-color:#c7d2fe; color:var(--primary-dark);" data-action="tb-play-all-words">
-            🔊 어휘 연속듣기
+          <button type="button" class="soft-btn" style="padding:10px 8px; font-size:12.5px; background:#eef2ff; border-color:#c7d2fe; color:var(--primary-dark);" data-action="tb-play-passage">
+            ▶️ 본문 전체 낭독
           </button>
         </div>
       </section>
 
-      <!-- 📖 단원 오리지널 어휘·읽기 연습 카드 (저작권 프리) -->
+      <!-- 📖 단원 본문 읽기·듣기 스튜디오 (주음 루비 + 한국어 해석 + 문장별 낭독) -->
+      <section class="card" style="padding:16px 18px;">
+        <div class="section-title" style="flex-wrap:wrap; gap:6px;">
+          <span>📖 단원 본문 읽기 연습 ${passage.isCurated ? '<span class="badge good" style="margin-left:4px;">대만식 창작 본문</span>' : '<span class="badge" style="margin-left:4px;">어휘 미니 본문</span>'}</span>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="chip-action ${ui.textbookShowZhuyin ? 'active' : ''}" data-action="tb-toggle-zhuyin">
+              ${ui.textbookShowZhuyin ? '👁️ 주음 ON' : '🙈 주음 숨김'}
+            </button>
+            <button type="button" class="chip-action" data-action="tb-play-passage">▶️ 전체 낭독</button>
+          </div>
+        </div>
+        <div class="passage-lines-stack">
+          ${passage.lines
+            .map(
+              (line) => `
+            <div class="passage-line-card">
+              <div class="passage-ruby-row">${renderRubyAnnotatedSentence(line.zh, { showZhuyin: ui.textbookShowZhuyin })}</div>
+              <div class="passage-ko-trans">${escapeHtml(line.ko)}</div>
+              <div class="passage-line-actions">
+                <span style="font-size:11px; color:var(--text-muted);">한자를 누르면 개별 발음·뜻 확인</span>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="chip-action" data-action="tb-speak-line" data-text="${escapeHtml(line.zh)}">🔊 듣기</button>
+                  <button type="button" class="chip-action" data-action="tb-speak-line-slow" data-text="${escapeHtml(line.zh)}">🐢 천천히</button>
+                </div>
+              </div>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </section>
+
+      <!-- 🗣️ 단원 핵심 어휘 카드 -->
       <section class="card" style="padding:16px 18px;">
         <div class="section-title">
-          <span>🗣️ 이 과의 핵심 어휘 읽기 연습 (터치하면 대만 발음 재생)</span>
-          <span class="badge">${lessonEntries.length}어휘</span>
+          <span>🗣️ 이 과의 핵심 어휘 (語詞)</span>
+          <button type="button" class="chip-action" data-action="tb-play-all-words">🔊 어휘 연속듣기</button>
         </div>
         <div class="tb-vocab-grid">
           ${lessonEntries
@@ -3331,9 +3516,118 @@ function setupEvents() {
       case 'tb-pub': {
         ui.textbookPlaySession++;
         stopAllPlayback();
+        ui.textbookCustomMode = false;
         ui.textbookPub = btn.dataset.pub || 'k';
         ui.textbookLessonIdx = null;
         render();
+        break;
+      }
+      case 'tb-open-custom': {
+        ui.textbookPlaySession++;
+        stopAllPlayback();
+        ui.textbookCustomMode = true;
+        ui.textbookLessonIdx = null;
+        render();
+        break;
+      }
+      case 'tb-toggle-zhuyin': {
+        ui.textbookShowZhuyin = !ui.textbookShowZhuyin;
+        render();
+        break;
+      }
+      case 'tb-inspect-char': {
+        const ch = btn.dataset.char;
+        if (!ch) break;
+        ui.textbookPlaySession++;
+        speakMandarin(ch, { rate: 0.85 });
+        const entry = getHanziByTradChar(ch);
+        if (entry) {
+          showToast(`${entry.trad} (${entry.zhuyin}) — ${entry.korHunEum} · ${entry.meaning}`);
+        } else {
+          showToast(`${ch} 발음 재생`);
+        }
+        break;
+      }
+      case 'tb-speak-line': {
+        ui.textbookPlaySession++;
+        const text = btn.dataset.text;
+        if (text) speakMandarin(text, { rate: 0.85 });
+        break;
+      }
+      case 'tb-speak-line-slow': {
+        ui.textbookPlaySession++;
+        const text = btn.dataset.text;
+        if (text) speakMandarin(text, { rate: 0.62 });
+        break;
+      }
+      case 'tb-play-passage': {
+        const gradeLessons = getTextbookGradeLessons(ui.textbookPub, ui.textbookGrade);
+        const lesson = ui.textbookLessonIdx !== null ? gradeLessons[ui.textbookLessonIdx] : null;
+        if (!lesson) break;
+        const passage = getOrBuildLessonPassage(ui.textbookPub, ui.textbookGrade, ui.textbookLessonIdx, lesson);
+        stopAllPlayback();
+        const mySess = ++ui.textbookPlaySession;
+        showToast(`▶️ 단원 본문 ${passage.lines.length}문장을 연속 낭독합니다`);
+        (async () => {
+          for (const line of passage.lines) {
+            if (mySess !== ui.textbookPlaySession) return;
+            await speakMandarinAsync(line.zh, { rate: 0.84 });
+            if (mySess !== ui.textbookPlaySession) return;
+            await new Promise((r) => setTimeout(r, 480));
+          }
+        })();
+        break;
+      }
+      case 'tb-save-custom': {
+        const titleEl = document.getElementById('customPassageTitle');
+        const textEl = document.getElementById('customPassageText');
+        const rawText = String(textEl?.value || '').trim();
+        if (!rawText) {
+          showToast('📝 번체 중국어 본문을 먼저 입력해 주세요.');
+          break;
+        }
+        const title = String(titleEl?.value || '').trim() || `내 본문 ${new Date().toLocaleDateString('ko-KR')}`;
+        const list = loadCustomPassages();
+        const newItem = { id: `cp_${Date.now()}`, title, text: rawText };
+        list.unshift(newItem);
+        saveCustomPassages(list.slice(0, 30));
+        ui.textbookCustomActiveId = newItem.id;
+        showToast('✨ 자동 주음부호가 적용되어 저장되었습니다!');
+        render();
+        break;
+      }
+      case 'tb-select-custom': {
+        ui.textbookPlaySession++;
+        stopAllPlayback();
+        ui.textbookCustomActiveId = btn.dataset.id || null;
+        render();
+        break;
+      }
+      case 'tb-delete-custom': {
+        const delId = btn.dataset.id;
+        const list = loadCustomPassages().filter((p) => p.id !== delId);
+        saveCustomPassages(list);
+        ui.textbookCustomActiveId = list[0]?.id || null;
+        showToast('🗑️ 저장된 본문을 삭제했습니다.');
+        render();
+        break;
+      }
+      case 'tb-play-custom-all': {
+        const saved = loadCustomPassages();
+        const active = saved.find((p) => p.id === ui.textbookCustomActiveId) || saved[0];
+        if (!active) break;
+        const sentences = splitChineseSentences(active.text);
+        stopAllPlayback();
+        const mySess = ++ui.textbookPlaySession;
+        showToast(`▶️ 내 본문 ${sentences.length}문장을 연속 낭독합니다`);
+        (async () => {
+          for (const line of sentences) {
+            if (mySess !== ui.textbookPlaySession) return;
+            await speakMandarinAsync(line, { rate: 0.84 });
+            if (mySess !== ui.textbookPlaySession) return;
+            await new Promise((r) => setTimeout(r, 480));
+          }
+        })();
         break;
       }
       case 'tb-grade': {
