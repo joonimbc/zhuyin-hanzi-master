@@ -32,7 +32,7 @@ import {
   buildSimulatedCoachFeedback,
   evaluateFreeSpeechFeedback
 } from './services/geminiCoach.js';
-import { StrokeTracePad } from './services/strokeTracer.js';
+import { StrokeTracePad } from './services/strokeTracer.js?v=24';
 import { buildDictionaryIndex, queryLocalDictionary, recognizeHandwrittenChar, preloadHandwritingModel } from './services/dictService.js?v=18';
 import { ROOT_PICTOGRAM_SVGS } from './data/pictogramData.js';
 import { HANZI_ETYMOLOGY, PHONETIC_FAMILIES, RADICAL_FAMILIES } from './data/etymologyData.js';

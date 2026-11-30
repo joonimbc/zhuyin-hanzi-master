@@ -268,22 +268,39 @@ export class StrokeTracePad {
 
     // 1. 약한 밑그림(Ghost) 렌더링
     if (this.showGhost) {
-      this.ghostGroup.innerHTML = strokes
-        .map((d, idx) => {
-          const isCurrent = (!this.completed || overrideHintIdx !== null) && idx === activeIdx;
-          const color = isCurrent && (this.showHintMarker || highlightHint) ? '#c7d2fe' : '#e2e8f0';
-          return this._renderStrokeElement(d, color);
-        })
-        .join('');
+      if (isDirectScreenCoords) {
+        // 주음부호 37자는 위쪽 표시 글자와 100% 동일한 실제 서체 글리프를 밑그림으로 사용
+        const escapedChar = String(this.char || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const fillCol = this.completed ? '#1e1b4b' : '#cbd5e1';
+        this.ghostGroup.innerHTML = `<text x="512" y="532" text-anchor="middle" dominant-baseline="central" font-size="740" font-weight="500" font-family="'BiauKai', 'DFKai-SB', 'Kaiti TC', 'STKaiti', 'PingFang TC', 'Noto Sans TC', serif" fill="${fillCol}">${escapedChar}</text>`;
+      } else {
+        this.ghostGroup.innerHTML = strokes
+          .map((d, idx) => {
+            const isCurrent = (!this.completed || overrideHintIdx !== null) && idx === activeIdx;
+            const color = isCurrent && (this.showHintMarker || highlightHint) ? '#c7d2fe' : '#e2e8f0';
+            return this._renderStrokeElement(d, color);
+          })
+          .join('');
+      }
     } else {
       this.ghostGroup.innerHTML = '';
     }
 
     // 2. 이미 완료한 획(짙은 먹색) 렌더링
-    this.doneGroup.innerHTML = strokes
-      .slice(0, this.currentStrokeIdx)
-      .map((d) => this._renderStrokeElement(d, '#1e1b4b', 'stroke-pop'))
-      .join('');
+    if (isDirectScreenCoords) {
+      // 주음부호는 완료 시 실제 글리프가 진한 먹색으로 완성되므로, 진행 중에는 반투명 가이드만 표시
+      this.doneGroup.innerHTML = this.completed
+        ? ''
+        : strokes
+            .slice(0, this.currentStrokeIdx)
+            .map((d) => `<path d="${d}" fill="none" stroke="rgba(30, 27, 75, 0.35)" stroke-width="58" stroke-linecap="round" stroke-linejoin="round" class="stroke-pop" />`)
+            .join('');
+    } else {
+      this.doneGroup.innerHTML = strokes
+        .slice(0, this.currentStrokeIdx)
+        .map((d) => this._renderStrokeElement(d, '#1e1b4b', 'stroke-pop'))
+        .join('');
+    }
 
     // 3. 현재 써야 할 획의 시작점 번호 & 방향 가이드선
     this.hintGroup.innerHTML = '';
