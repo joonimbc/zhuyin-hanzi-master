@@ -2836,6 +2836,84 @@ html, body {
   line-height: 1.55;
 }
 
+.chip-action.back-pill {
+  background: #eef2ff;
+  border-color: #a5b4fc;
+  color: var(--primary-dark);
+  font-weight: 900;
+}
+
+.tb-sticky-bar {
+  position: sticky;
+  top: -20px;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(248, 250, 252, 0.94);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  padding: 10px 4px;
+  margin: -6px -4px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tb-sticky-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  line-height: 1.2;
+}
+
+.tb-sticky-pub {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--primary);
+}
+
+.tb-sticky-title strong {
+  font-size: 15px;
+  font-weight: 900;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.tb-segment-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  background: var(--surface-soft);
+  padding: 5px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.tb-seg-btn {
+  border: none;
+  background: transparent;
+  padding: 10px 8px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-sub);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.tb-seg-btn.active {
+  background: var(--surface);
+  color: var(--primary-dark);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
 @media (min-width: 744px) {
   .passage-char-hz {
     font-size: 26px;

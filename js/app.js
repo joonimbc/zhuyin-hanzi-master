@@ -118,9 +118,11 @@ const ui = {
 
   // 한자 탭 ('grid' 바둑판이 기본 -> 클릭 시 'trace' 상하 50:50 따라쓰기, 'textbook' 대만 교과서 모드)
   hanziMode: 'grid', // 'grid' | 'textbook' | 'trace' | 'spellquiz'
+  traceReturnContext: null, // { tab: 'hanzi'|'dict', mode: 'grid'|'textbook', label: '← 南一 6과' }
   textbookPub: 'k', // 'k' (康軒) | 'n' (南一) | 'h' (翰林)
   textbookGrade: 1, // 1..6
   textbookLessonIdx: null, // null = 단원 목록, number = 선택된 단원 연습 화면
+  textbookLessonTab: 'passage', // 'passage' (본문) | 'vocab' (어휘) | 'hanzi' (생자쓰기)
   textbookShowZhuyin: true,
   textbookCustomMode: false, // true = 내 본문 붙여넣기 연습장
   textbookCustomActiveId: null,
@@ -415,19 +417,15 @@ function renderDashboard() {
         </div>
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-        <button type="button" class="primary-btn" data-action="goto-tab" data-tab="zhuyin">ㄅㄆ 주음 바둑판·쓰기</button>
-        <button type="button" class="primary-btn" style="background:#0284c7;" data-action="open-goal-hanzi">漢字 목표 ${goal}자 학습</button>
+        <button type="button" class="primary-btn" data-action="goto-tab" data-tab="zhuyin">ㄅㄆ 주음 37자</button>
+        <button type="button" class="primary-btn" style="background:#0284c7;" data-action="open-goal-hanzi">漢字 목표 ${goal}자</button>
+        <button type="button" class="primary-btn" style="background:#0f766e;" data-action="open-textbook">📚 대만 교과서</button>
+        <button type="button" class="primary-btn" style="background:#475569;" data-action="goto-tab" data-tab="dict">🔍 옥편 · 손글씨</button>
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
-        <button type="button" class="soft-btn" data-action="quick-hanzi-shuffle">🔀 목표 ${goal}자 셔플 테스트</button>
-        <button type="button" class="soft-btn" data-action="goto-tab" data-tab="dict">🔍 주음·한자·필기 검색</button>
+        <button type="button" class="soft-btn" data-action="quick-hanzi-shuffle">🔀 ${goal}자 셔플 테스트</button>
+        <button type="button" class="soft-btn" style="background:#fffbeb; border-color:#fde68a; color:#92400e;" data-action="open-pictogram-course">🎨 상형그림 뿌리</button>
       </div>
-      <button type="button" class="soft-btn" style="width:100%; margin-top:8px; background:#eff6ff; border-color:#93c5fd; color:#1e40af;" data-action="open-textbook">
-        📚 대만 초등 교과서 (康軒·南一·翰林 1~6학년 과별 연습) →
-      </button>
-      <button type="button" class="soft-btn" style="width:100%; margin-top:8px; background:#fffbeb; border-color:#fde68a; color:#92400e;" data-action="open-pictogram-course">
-        🎨 뿌리 상형문자 그림 겹쳐쓰기 & 레고 분해 체험하기 →
-      </button>
     </section>
 
     <section class="card" style="background:linear-gradient(135deg, #eef2ff 0%, #f0f9ff 100%); border-color:#c7d2fe;">
@@ -862,7 +860,9 @@ function renderHanziSplitTraceView() {
     <!-- 상단 절반: 클릭 없이 즉시 보이는 [그림+한자 듀얼카드 · 인라인 레고공식 · 전체 연상스토리 · 형제한자 바] -->
     <section class="split-top-half">
       <div class="split-toolbar">
-        <button type="button" class="chip-action" data-action="hanzi-back-grid">⊞ 바둑판</button>
+        <button type="button" class="chip-action back-pill" data-action="hanzi-back-grid">
+          ${escapeHtml(ui.traceReturnContext?.label || '← 바둑판')}
+        </button>
         <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
           <button type="button" class="chip-action ${ui.hanziShuffled ? 'shuffle-on' : 'active'}" data-action="hanzi-toggle-shuffle">
             ${ui.hanziShuffled ? `🔀 셔플 (${ui.hanziDeckPos + 1}/${ui.hanziDeckIds.length})` : `🔢 순차 (${ui.hanziDeckPos + 1}/${ui.hanziDeckIds.length})`}
@@ -1190,7 +1190,7 @@ function renderTextbookView(modeBar) {
     </div>
   `;
 
-  // 단원 상세 연습 화면
+  // 단원 상세 연습 화면 (깔끔한 상단 뒤로가기 바 + 3단 세그먼트 탭으로 스크롤 최소화)
   if (ui.textbookLessonIdx !== null && gradeLessons[ui.textbookLessonIdx]) {
     const lesson = gradeLessons[ui.textbookLessonIdx];
     const passage = getOrBuildLessonPassage(ui.textbookPub, ui.textbookGrade, ui.textbookLessonIdx, lesson);
@@ -1201,108 +1201,119 @@ function renderTextbookView(modeBar) {
     });
     const masteredCnt = lessonEntries.filter((e) => e.status === 'known').length;
     const lessonTitle = lesson.t.includes('課') ? lesson.t : `제${ui.textbookLessonIdx + 1}과 ${lesson.t}`;
+    const activeLessonTab = ui.textbookLessonTab || 'passage';
 
     return `
-      ${modeBar}
-      <section class="card" style="padding:16px 18px;">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
-          <button type="button" class="chip-action" data-action="tb-back-list">← ${ui.textbookGrade}학년 단원 목록</button>
-          <span class="badge primary">${escapeHtml(pubInfo.short)} · 초등 ${ui.textbookGrade}학년 · 암기 ${masteredCnt}/${lessonEntries.length}자</span>
+      <div class="tb-sticky-bar">
+        <button type="button" class="chip-action back-pill" data-action="tb-back-list">← ${ui.textbookGrade}학년 목록</button>
+        <div class="tb-sticky-title">
+          <span class="tb-sticky-pub">${escapeHtml(pubInfo.short)} ${ui.textbookGrade}학년</span>
+          <strong>${escapeHtml(lessonTitle)}</strong>
         </div>
+        <span class="badge ${masteredCnt === lessonEntries.length && lessonEntries.length ? 'good' : 'primary'}">${masteredCnt}/${lessonEntries.length}자</span>
+      </div>
 
-        <h2 style="margin:0 0 6px; font-size:20px; font-weight:900; color:var(--text-main);">
-          📖 ${escapeHtml(lessonTitle)}
-        </h2>
-        <p style="margin:0 0 12px; font-size:12.5px; color:var(--text-sub); line-height:1.45;">
-          ${escapeHtml(passage.subtitle)} · 글자를 누르면 바로 대만 원어민 발음과 뜻이 나옵니다.
-        </p>
+      <div class="tb-segment-tabs" role="tablist">
+        <button type="button" class="tb-seg-btn ${activeLessonTab === 'passage' ? 'active' : ''}" data-action="tb-lesson-tab" data-tab="passage">
+          📖 본문 읽기
+        </button>
+        <button type="button" class="tb-seg-btn ${activeLessonTab === 'vocab' ? 'active' : ''}" data-action="tb-lesson-tab" data-tab="vocab">
+          🗣️ 어휘 (${lessonEntries.length})
+        </button>
+        <button type="button" class="tb-seg-btn ${activeLessonTab === 'hanzi' ? 'active' : ''}" data-action="tb-lesson-tab" data-tab="hanzi">
+          ✍️ 생자 쓰기
+        </button>
+      </div>
 
-        <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px;">
-          <button type="button" class="primary-btn" style="padding:10px 8px; font-size:12.5px;" data-action="tb-trace-lesson">
-            ✍️ 이 과 따라쓰기
-          </button>
-          <button type="button" class="soft-btn" style="padding:10px 8px; font-size:12.5px;" data-action="tb-shuffle-lesson">
-            🔀 이 과 셔플테스트
-          </button>
-          <button type="button" class="soft-btn" style="padding:10px 8px; font-size:12.5px; background:#eef2ff; border-color:#c7d2fe; color:var(--primary-dark);" data-action="tb-play-passage">
-            ▶️ 본문 전체 낭독
-          </button>
-        </div>
-      </section>
-
-      <!-- 📖 단원 본문 읽기·듣기 스튜디오 (주음 루비 + 한국어 해석 + 문장별 낭독) -->
-      <section class="card" style="padding:16px 18px;">
-        <div class="section-title" style="flex-wrap:wrap; gap:6px;">
-          <span>📖 단원 본문 읽기 연습 ${passage.isCurated ? '<span class="badge good" style="margin-left:4px;">대만식 창작 본문</span>' : '<span class="badge" style="margin-left:4px;">어휘 미니 본문</span>'}</span>
-          <div style="display:flex; gap:6px;">
-            <button type="button" class="chip-action ${ui.textbookShowZhuyin ? 'active' : ''}" data-action="tb-toggle-zhuyin">
-              ${ui.textbookShowZhuyin ? '👁️ 주음 ON' : '🙈 주음 숨김'}
-            </button>
-            <button type="button" class="chip-action" data-action="tb-play-passage">▶️ 전체 낭독</button>
+      ${
+        activeLessonTab === 'passage'
+          ? `
+        <section class="card" style="padding:16px 18px;">
+          <div class="section-title" style="flex-wrap:wrap; gap:6px;">
+            <span>${passage.isCurated ? '📖 대만식 본문 읽기' : '📖 어휘 미니 본문'}</span>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="chip-action ${ui.textbookShowZhuyin ? 'active' : ''}" data-action="tb-toggle-zhuyin">
+                ${ui.textbookShowZhuyin ? '👁️ 주음 ON' : '🙈 주음 숨김'}
+              </button>
+              <button type="button" class="chip-action active" data-action="tb-play-passage">▶️ 전체 낭독</button>
+            </div>
           </div>
-        </div>
-        <div class="passage-lines-stack">
-          ${passage.lines
-            .map(
-              (line) => `
-            <div class="passage-line-card">
-              <div class="passage-ruby-row">${renderRubyAnnotatedSentence(line.zh, { showZhuyin: ui.textbookShowZhuyin })}</div>
-              <div class="passage-ko-trans">${escapeHtml(line.ko)}</div>
-              <div class="passage-line-actions">
-                <span style="font-size:11px; color:var(--text-muted);">한자를 누르면 개별 발음·뜻 확인</span>
-                <div style="display:flex; gap:6px;">
-                  <button type="button" class="chip-action" data-action="tb-speak-line" data-text="${escapeHtml(line.zh)}">🔊 듣기</button>
-                  <button type="button" class="chip-action" data-action="tb-speak-line-slow" data-text="${escapeHtml(line.zh)}">🐢 천천히</button>
+          <div class="passage-lines-stack">
+            ${passage.lines
+              .map(
+                (line) => `
+              <div class="passage-line-card">
+                <div class="passage-ruby-row">${renderRubyAnnotatedSentence(line.zh, { showZhuyin: ui.textbookShowZhuyin })}</div>
+                <div class="passage-ko-trans">${escapeHtml(line.ko)}</div>
+                <div class="passage-line-actions">
+                  <span style="font-size:11px; color:var(--text-muted);">한자 터치 → 발음·뜻</span>
+                  <div style="display:flex; gap:6px;">
+                    <button type="button" class="chip-action" data-action="tb-speak-line" data-text="${escapeHtml(line.zh)}">🔊 듣기</button>
+                    <button type="button" class="chip-action" data-action="tb-speak-line-slow" data-text="${escapeHtml(line.zh)}">🐢 천천히</button>
+                  </div>
                 </div>
-              </div>
-            </div>`
-            )
-            .join('')}
-        </div>
-      </section>
+              </div>`
+              )
+              .join('')}
+          </div>
+        </section>`
+          : ''
+      }
 
-      <!-- 🗣️ 단원 핵심 어휘 카드 -->
-      <section class="card" style="padding:16px 18px;">
-        <div class="section-title">
-          <span>🗣️ 이 과의 핵심 어휘 (語詞)</span>
-          <button type="button" class="chip-action" data-action="tb-play-all-words">🔊 어휘 연속듣기</button>
-        </div>
-        <div class="tb-vocab-grid">
-          ${lessonEntries
-            .map(
-              (e) => `
-            <button type="button" class="tb-vocab-chip" data-action="tb-speak-word" data-word="${escapeHtml(e.word)}">
-              <span class="tb-vocab-zy zh-font">${escapeHtml(e.wzy)}</span>
-              <span class="tb-vocab-word zh-font">${escapeHtml(e.word)}</span>
-              ${e.h ? `<span class="tb-vocab-mean">${escapeHtml(e.h.meaning.slice(0, 14))}</span>` : ''}
-            </button>`
-            )
-            .join('')}
-        </div>
-      </section>
+      ${
+        activeLessonTab === 'vocab'
+          ? `
+        <section class="card" style="padding:16px 18px;">
+          <div class="section-title">
+            <span>🗣️ 핵심 어휘 (語詞) — 터치하면 대만 발음</span>
+            <button type="button" class="chip-action active" data-action="tb-play-all-words">🔊 연속 듣기</button>
+          </div>
+          <div class="tb-vocab-grid">
+            ${lessonEntries
+              .map(
+                (e) => `
+              <button type="button" class="tb-vocab-chip" data-action="tb-speak-word" data-word="${escapeHtml(e.word)}">
+                <span class="tb-vocab-zy zh-font">${escapeHtml(e.wzy)}</span>
+                <span class="tb-vocab-word zh-font">${escapeHtml(e.word)}</span>
+                ${e.h ? `<span class="tb-vocab-mean">${escapeHtml(e.h.meaning.slice(0, 14))}</span>` : ''}
+              </button>`
+              )
+              .join('')}
+          </div>
+        </section>`
+          : ''
+      }
 
-      <!-- 🧩 이 과의 생자(生字) 바둑판 -->
-      <section class="card" style="padding:16px 18px;">
-        <div class="section-title">
-          <span>✍️ 이 과의 새 한자(生字) — 누르면 바로 따라쓰기</span>
-          <span class="badge good">${masteredCnt}/${lessonEntries.length} 완료</span>
-        </div>
-        <div class="checkerboard-hanzi-grid">
-          ${lessonEntries
-            .map(
-              (e, idx) => `
-            <button type="button" class="checker-tile ${e.status}"
-                    ${e.h ? `data-action="tb-trace-char" data-id="${e.h.id}"` : `data-action="tb-speak-word" data-word="${escapeHtml(e.ch)}"`}>
-              <span class="seq-num">${idx + 1}</span>
-              ${e.status === 'known' ? '<span class="done-dot">✅</span>' : ''}
-              <div class="hz">${escapeHtml(e.ch)}</div>
-              <div class="zy">${escapeHtml(e.zy)}</div>
-              <div class="kr">${escapeHtml(e.word)}</div>
-            </button>`
-            )
-            .join('')}
-        </div>
-      </section>
+      ${
+        activeLessonTab === 'hanzi'
+          ? `
+        <section class="card" style="padding:16px 18px;">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px;">
+            <button type="button" class="primary-btn" style="padding:11px 10px; font-size:13px;" data-action="tb-trace-lesson">
+              ✍️ 순서대로 따라쓰기
+            </button>
+            <button type="button" class="soft-btn" style="padding:11px 10px; font-size:13px;" data-action="tb-shuffle-lesson">
+              🔀 백지 셔플 테스트
+            </button>
+          </div>
+          <div class="checkerboard-hanzi-grid">
+            ${lessonEntries
+              .map(
+                (e, idx) => `
+              <button type="button" class="checker-tile ${e.status}"
+                      ${e.h ? `data-action="tb-trace-char" data-id="${e.h.id}"` : `data-action="tb-speak-word" data-word="${escapeHtml(e.ch)}"`}>
+                <span class="seq-num">${idx + 1}</span>
+                ${e.status === 'known' ? '<span class="done-dot">✅</span>' : ''}
+                <div class="hz">${escapeHtml(e.ch)}</div>
+                <div class="zy">${escapeHtml(e.zy)}</div>
+                <div class="kr">${escapeHtml(e.word)}</div>
+              </button>`
+              )
+              .join('')}
+          </div>
+        </section>`
+          : ''
+      }
     `;
   }
 
@@ -3644,8 +3655,16 @@ function setupEvents() {
         ui.textbookPlaySession++;
         stopAllPlayback();
         ui.textbookLessonIdx = Number(btn.dataset.idx);
+        ui.textbookLessonTab = 'passage';
         render();
         document.getElementById('mainContent').scrollTop = 0;
+        break;
+      }
+      case 'tb-lesson-tab': {
+        ui.textbookPlaySession++;
+        stopAllPlayback();
+        ui.textbookLessonTab = btn.dataset.tab || 'passage';
+        render();
         break;
       }
       case 'tb-back-list': {
@@ -3695,6 +3714,12 @@ function setupEvents() {
         const focusId = action === 'tb-trace-char' ? Number(btn.dataset.id) : deck[0];
         const pos = Math.max(0, deck.indexOf(focusId));
 
+        const pubShort = (TEXTBOOK_PUBLISHERS.find((p) => p.id === ui.textbookPub) || TEXTBOOK_PUBLISHERS[0]).short;
+        ui.traceReturnContext = {
+          tab: 'hanzi',
+          mode: 'textbook',
+          label: `← ${pubShort} ${ui.textbookGrade}학년 ${ui.textbookLessonIdx + 1}과`
+        };
         ui.hanziDeckIds = deck;
         ui.hanziDeckPos = pos;
         ui.hanziShuffled = isShuffle;
@@ -3740,6 +3765,7 @@ function setupEvents() {
       }
       case 'select-hanzi-tile': {
         const id = Number(btn.dataset.id);
+        ui.traceReturnContext = null;
         syncHanziDeck({ shuffle: false, focusId: id });
         ui.hanziMode = 'trace';
         const target = getHanziById(id);
@@ -3762,6 +3788,20 @@ function setupEvents() {
         break;
       }
       case 'hanzi-back-grid': {
+        stopAllPlayback();
+        const ret = ui.traceReturnContext;
+        ui.traceReturnContext = null;
+        if (ret && ret.tab === 'dict') {
+          ui.activeTab = 'dict';
+          render();
+          break;
+        }
+        if (ret && ret.mode === 'textbook') {
+          ui.activeTab = 'hanzi';
+          ui.hanziMode = 'textbook';
+          render();
+          break;
+        }
         const curId = ui.hanziDeckIds[ui.hanziDeckPos];
         const list = getFilteredHanziList();
         const posInList = list.findIndex((h) => h.id === curId);
