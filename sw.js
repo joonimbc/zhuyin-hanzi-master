@@ -1,38 +1,66 @@
-const CACHE_NAME = 'bopomofo-hanzi-v9';
+const CACHE_NAME = 'bopomofo-hanzi-v10';
 const ASSETS = [
-  './',
-  './index.html',
-  './manifest.webmanifest',
-  './icons/icon.svg',
-  './icons/apple-touch-icon.png',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './css/styles.css',
-  './js/app.js',
-  './js/data/zhuyinData.js',
-  './js/data/zhuyinStrokeData.js',
-  './js/data/hanziData.js',
-  './js/data/handwritingIndex.js',
-  './js/data/pictogramData.js',
-  './js/data/etymologyData.js',
-  './js/services/audioService.js',
-  './js/services/geminiCoach.js',
-  './js/services/strokeTracer.js',
-  './js/services/dictService.js',
-  './js/services/visualSceneEngine.js'
+  '/',
+  '/manifest.webmanifest',
+  '/icons/icon.svg',
+  '/icons/apple-touch-icon.png',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/css/styles.css',
+  '/js/app.js',
+  '/js/data/zhuyinData.js',
+  '/js/data/zhuyinStrokeData.js',
+  '/js/data/hanziData.js',
+  '/js/data/handwritingIndex.js',
+  '/js/data/pictogramData.js',
+  '/js/data/etymologyData.js',
+  '/js/services/audioService.js',
+  '/js/services/geminiCoach.js',
+  '/js/services/strokeTracer.js',
+  '/js/services/dictService.js',
+  '/js/services/visualSceneEngine.js'
 ];
+
+// Chromium/Android PWA는 navigation 요청에 redirected === true 인 Response를 반환하면
+// ERR_FAILED ("사이트에 연결할 수 없음") 오류를 발생시키므로 항상 깨끗한 Response로 복제합니다.
+async function cleanResponse(response) {
+  if (!response || !response.redirected) {
+    return response;
+  }
+  const body = await response.blob();
+  return new Response(body, {
+    status: response.status || 200,
+    statusText: response.statusText,
+    headers: response.headers
+  });
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then(async (cache) => {
+        await Promise.all(
+          ASSETS.map(async (url) => {
+            const res = await fetch(url, { cache: 'reload' });
+            if (res && res.ok) {
+              await cache.put(url, await cleanResponse(res));
+            }
+          })
+        );
+      })
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      )
+      .then(() => self.clients.claim())
   );
 });
 
@@ -40,18 +68,43 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET' || event.request.url.includes('/api/')) {
     return;
   }
+
+  // 앱 아이콘 실행(페이지 네비게이션: / 또는 /index.html 모두) 시
+  // 네트워크 우선 + 오프라인 캐시 폴백 + redirected 플래그 완전 제거
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      (async () => {
+        try {
+          const rootUrl = new URL('/', self.location.origin).href;
+          const netRes = await fetch(rootUrl);
+          if (netRes && netRes.ok) {
+            const clean = await cleanResponse(netRes);
+            const cache = await caches.open(CACHE_NAME);
+            cache.put('/', clean.clone());
+            return clean;
+          }
+        } catch {}
+        const cachedRoot = (await caches.match('/')) || (await caches.match(event.request));
+        return cachedRoot ? cleanResponse(cachedRoot) : fetch(event.request);
+      })()
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)
-        .then((response) => {
+        .then(async (response) => {
           if (response && response.status === 200) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+            const clean = await cleanResponse(response);
+            const cache = await caches.open(CACHE_NAME);
+            cache.put(event.request, clean.clone());
+            return clean;
           }
           return response;
         })
         .catch(() => cached);
-      return cached || networkFetch;
+      return cached ? cleanResponse(cached) : networkFetch;
     })
   );
 });
