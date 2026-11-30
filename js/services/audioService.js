@@ -1,4 +1,5 @@
-// 원어민 발음 재생(Web Speech TTS) 및 실시간 마이크 녹음·파형 분석 서비스
+// 원어민 발음 재생(Web Speech TTS), 원어민↔내 목소리 자동 교차 재생(Ping-Pong A/B),
+// 및 무AI 실시간 성조 음높이(F0 Pitch Contour) 추출 서비스
 
 const ZHUYIN_TTS_FALLBACK_CHAR = {
   'ㄅ': '玻',
@@ -41,6 +42,8 @@ const ZHUYIN_TTS_FALLBACK_CHAR = {
 };
 
 let cachedVoice = null;
+let activeUserAudio = null;
+let pingPongSessionId = 0;
 
 function selectMandarinVoice() {
   if (!('speechSynthesis' in window)) return null;
@@ -64,12 +67,26 @@ if ('speechSynthesis' in window) {
   };
 }
 
+export function stopAllPlayback() {
+  pingPongSessionId++;
+  if ('speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+  if (activeUserAudio) {
+    try {
+      activeUserAudio.pause();
+      activeUserAudio.currentTime = 0;
+    } catch {}
+    activeUserAudio = null;
+  }
+}
+
 export function speakMandarin(text, { rate = 0.85, isIsolatedSymbol = false } = {}) {
   if (!('speechSynthesis' in window)) {
     return { ok: false, reason: '이 브라우저는 음성 합성(TTS)을 지원하지 않습니다.' };
   }
 
-  window.speechSynthesis.cancel();
+  stopAllPlayback();
 
   const voice = cachedVoice || selectMandarinVoice();
   let utterText = text;
@@ -87,6 +104,200 @@ export function speakMandarin(text, { rate = 0.85, isIsolatedSymbol = false } = 
   return { ok: true };
 }
 
+export function speakMandarinAsync(text, { rate = 0.85, isIsolatedSymbol = false } = {}) {
+  return new Promise((resolve) => {
+    if (!('speechSynthesis' in window)) {
+      resolve({ ok: false });
+      return;
+    }
+    window.speechSynthesis.cancel();
+
+    const voice = cachedVoice || selectMandarinVoice();
+    let utterText = text;
+    if (isIsolatedSymbol && ZHUYIN_TTS_FALLBACK_CHAR[text]) {
+      utterText = ZHUYIN_TTS_FALLBACK_CHAR[text];
+    }
+
+    let settled = false;
+    const finish = (ok = true) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok });
+    };
+
+    const utterance = new SpeechSynthesisUtterance(utterText);
+    utterance.lang = voice ? voice.lang : 'zh-TW';
+    if (voice) utterance.voice = voice;
+    utterance.rate = rate;
+    utterance.pitch = 1.0;
+    utterance.onend = () => finish(true);
+    utterance.onerror = () => finish(false);
+
+    const maxWaitMs = Math.max(1800, Math.round((utterText.length * 460) / Math.max(0.5, rate)) + 900);
+    setTimeout(() => finish(true), maxWaitMs);
+
+    window.speechSynthesis.speak(utterance);
+  });
+}
+
+export function playAudioUrlAsync(audioUrl) {
+  return new Promise((resolve) => {
+    if (!audioUrl) {
+      resolve(false);
+      return;
+    }
+    if (activeUserAudio) {
+      try {
+        activeUserAudio.pause();
+      } catch {}
+    }
+    const audio = new Audio(audioUrl);
+    audio.playsInline = true;
+    activeUserAudio = audio;
+
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (activeUserAudio === audio) activeUserAudio = null;
+      resolve(ok);
+    };
+
+    audio.onended = () => finish(true);
+    audio.onerror = () => finish(false);
+    setTimeout(() => finish(true), 9000);
+
+    audio.play().catch(() => finish(false));
+  });
+}
+
+/**
+ * 원어민 발음 ➔ 짧은 호흡(320ms) ➔ 내 녹음 목소리를 자동으로 연속 교차 재생합니다.
+ */
+export async function playPingPongComparison(
+  nativeText,
+  userAudioUrl,
+  { rate = 0.85, isIsolatedSymbol = false, onPhaseChange = null } = {}
+) {
+  stopAllPlayback();
+  const mySession = ++pingPongSessionId;
+
+  if (onPhaseChange) onPhaseChange('native');
+  await speakMandarinAsync(nativeText, { rate, isIsolatedSymbol });
+  if (mySession !== pingPongSessionId) return;
+
+  await new Promise((r) => setTimeout(r, 320));
+  if (mySession !== pingPongSessionId) return;
+
+  if (userAudioUrl) {
+    if (onPhaseChange) onPhaseChange('user');
+    await playAudioUrlAsync(userAudioUrl);
+  }
+  if (mySession !== pingPongSessionId) return;
+
+  if (onPhaseChange) onPhaseChange('idle');
+}
+
+/**
+ * 무AI 자기상관(Normalized Autocorrelation) 기반 인간 음성 기본 주파수(F0 Hz) 추출
+ * 남성(85~180Hz) · 여성(165~340Hz) 성조 억양 영역(75Hz ~ 430Hz)을 정밀 추적합니다.
+ */
+function detectPitchHz(floatBuf, sampleRate) {
+  const n = floatBuf.length;
+  let sumSq = 0;
+  for (let i = 0; i < n; i++) {
+    sumSq += floatBuf[i] * floatBuf[i];
+  }
+  const rms = Math.sqrt(sumSq / n);
+  // 무음 및 숨소리 구간 제거
+  if (rms < 0.013) return null;
+
+  const minLag = Math.max(2, Math.floor(sampleRate / 430));
+  const maxLag = Math.min(Math.floor(n / 2), Math.floor(sampleRate / 75));
+
+  let bestLag = -1;
+  let bestCorr = 0;
+
+  // 앞쪽 1024 샘플 윈도우에서 정규화 상관계수 계산
+  const win = Math.min(1024, n - maxLag - 1);
+  if (win < 128) return null;
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let cross = 0;
+    let normA = 0;
+    let normB = 0;
+    for (let i = 0; i < win; i += 2) {
+      const a = floatBuf[i];
+      const b = floatBuf[i + lag];
+      cross += a * b;
+      normA += a * a;
+      normB += b * b;
+    }
+    const denom = Math.sqrt(normA * normB);
+    if (denom > 1e-8) {
+      const corr = cross / denom;
+      if (corr > bestCorr) {
+        bestCorr = corr;
+        bestLag = lag;
+      }
+    }
+  }
+
+  // 유성음(모음·성조 구간) 신뢰도 임계치
+  if (bestCorr < 0.72 || bestLag <= 0) return null;
+  const hz = sampleRate / bestLag;
+  if (hz < 75 || hz > 430) return null;
+  return hz;
+}
+
+/**
+ * 화자의 고유 음역대(남/여/저음/고음)에 상관없이 성조 5도법(Chao 1~5단계)으로 정규화합니다.
+ * 반환값: [{ x: 0..1, y: 10..90 }] (SVG y축 기준: 위쪽 14가 고음 5도, 아래쪽 86이 저음 1도)
+ */
+export function normalizePitchTraceToSvg(rawFrames) {
+  if (!rawFrames || !rawFrames.length) return [];
+
+  // 앞뒤 무음 트리밍 (실제 발화 시작~끝 구간만 화면 폭에 꽉 차게 매핑)
+  let firstVoiced = rawFrames.findIndex((f) => f.hz !== null);
+  let lastVoiced = -1;
+  for (let i = rawFrames.length - 1; i >= 0; i--) {
+    if (rawFrames[i].hz !== null) {
+      lastVoiced = i;
+      break;
+    }
+  }
+  if (firstVoiced === -1 || lastVoiced < firstVoiced) return [];
+
+  const trimmed = rawFrames.slice(
+    Math.max(0, firstVoiced - 2),
+    Math.min(rawFrames.length, lastVoiced + 3)
+  );
+  const voicedHz = trimmed.map((f) => f.hz).filter((v) => v !== null);
+  if (voicedHz.length < 3) return [];
+
+  const sorted = [...voicedHz].sort((a, b) => a - b);
+  const medianHz = sorted[Math.floor(sorted.length / 2)] || 170;
+
+  // 3-포인트 이동 중앙값/평균 스무딩으로 옥타브 점프 노이즈 억제
+  const smoothedHz = trimmed.map((f, idx) => {
+    if (f.hz === null) return null;
+    const neighbors = [trimmed[idx - 1]?.hz, f.hz, trimmed[idx + 1]?.hz].filter((v) => v != null);
+    neighbors.sort((a, b) => a - b);
+    return neighbors[Math.floor(neighbors.length / 2)];
+  });
+
+  const total = Math.max(1, smoothedHz.length - 1);
+  return smoothedHz.map((hz, i) => {
+    const x = Number((i / total).toFixed(3));
+    if (hz === null) return { x, y: null };
+    // 반음(Semitone) 편차: -6 반음(저음 1도, y=84) ~ +6 반음(고음 5도, y=16)
+    const semitones = 12 * Math.log2(hz / medianHz);
+    const clamped = Math.max(-6.5, Math.min(6.5, semitones));
+    const y = Math.round(50 - (clamped / 6.5) * 35);
+    return { x, y };
+  });
+}
+
 export class VoiceRecorder {
   constructor() {
     this.mediaRecorder = null;
@@ -94,7 +305,9 @@ export class VoiceRecorder {
     this.audioContext = null;
     this.analyser = null;
     this.chunks = [];
+    this.pitchFrames = [];
     this.rafId = null;
+    this.lastPitchSampleAt = 0;
     this.isRecording = false;
   }
 
@@ -112,7 +325,8 @@ export class VoiceRecorder {
     return '';
   }
 
-  async start(onLevelUpdate) {
+  async start(onLevelUpdate, onLivePitchUpdate = null) {
+    stopAllPlayback();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('마이크 접근이 지원되지 않는 브라우저 환경입니다.');
     }
@@ -125,28 +339,46 @@ export class VoiceRecorder {
       }
     });
 
+    this.pitchFrames = [];
+    this.lastPitchSampleAt = 0;
+
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (AudioCtx) {
       this.audioContext = new AudioCtx();
       const source = this.audioContext.createMediaStreamSource(this.stream);
       this.analyser = this.audioContext.createAnalyser();
-      this.analyser.fftSize = 64;
+      this.analyser.fftSize = 2048;
       source.connect(this.analyser);
 
-      const bufferLength = this.analyser.frequencyBinCount;
-      const dataArray = new Uint8Array(bufferLength);
+      const freqBins = new Uint8Array(64);
+      const timeDomainBuf = new Float32Array(this.analyser.fftSize);
+      const sampleRate = this.audioContext.sampleRate || 44100;
 
-      const tick = () => {
+      const tick = (now) => {
         if (!this.isRecording || !this.analyser) return;
-        this.analyser.getByteFrequencyData(dataArray);
+        this.analyser.getByteFrequencyData(freqBins);
         if (onLevelUpdate) {
-          const bars = Array.from(dataArray.slice(0, 16)).map((v) => Math.max(8, Math.round((v / 255) * 100)));
+          const bars = Array.from(freqBins.slice(2, 18)).map((v) =>
+            Math.max(8, Math.round((v / 255) * 100))
+          );
           onLevelUpdate(bars);
         }
+
+        // 약 35ms 간격(초당 ~28프레임)으로 실시간 음높이(F0) 샘플링
+        if (now - this.lastPitchSampleAt >= 35) {
+          this.lastPitchSampleAt = now;
+          this.analyser.getFloatTimeDomainData(timeDomainBuf);
+          const hz = detectPitchHz(timeDomainBuf, sampleRate);
+          this.pitchFrames.push({ t: now, hz });
+          if (onLivePitchUpdate && this.pitchFrames.length % 2 === 0) {
+            onLivePitchUpdate(normalizePitchTraceToSvg(this.pitchFrames));
+          }
+        }
+
         this.rafId = requestAnimationFrame(tick);
       };
       this.isRecording = true;
-      tick();
+      this.rafId = requestAnimationFrame(tick);
     } else {
       this.isRecording = true;
     }
@@ -174,6 +406,8 @@ export class VoiceRecorder {
         return;
       }
 
+      const capturedPitchCurve = normalizePitchTraceToSvg(this.pitchFrames);
+
       this.mediaRecorder.onstop = async () => {
         try {
           const rawMime = this.mediaRecorder.mimeType || 'audio/webm';
@@ -186,7 +420,8 @@ export class VoiceRecorder {
             blob,
             audioUrl,
             base64,
-            mimeType: cleanMime
+            mimeType: cleanMime,
+            pitchCurve: capturedPitchCurve
           });
         } catch (err) {
           this.cleanup();
@@ -232,7 +467,7 @@ function blobToBase64(blob) {
 
 /**
  * 무료 브라우저 내장 음성 인식기 (Chrome/Safari/Edge Web Speech API - zh-TW)
- * API 키 없이도 발음한 한자/음절을 인식하여 목표 주음과 대조할 수 있게 지원합니다.
+ * API 키 없이도 발음한 한자/문장을 인식하여 목표 문장·주음과 대조할 수 있게 지원합니다.
  */
 export class FreeMandarinSpeechListener {
   constructor() {

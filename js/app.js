@@ -11,7 +11,14 @@ import {
   HANZI_LEVELS,
   HANZI_MILESTONES
 } from './data/hanziData.js';
-import { speakMandarin, VoiceRecorder, FreeMandarinSpeechListener } from './services/audioService.js';
+import {
+  speakMandarin,
+  playPingPongComparison,
+  playAudioUrlAsync,
+  stopAllPlayback,
+  VoiceRecorder,
+  FreeMandarinSpeechListener
+} from './services/audioService.js';
 import {
   checkServerGeminiStatus,
   hasActiveAiKey,
@@ -24,6 +31,7 @@ import { queryLocalDictionary, recognizeHandwrittenChar } from './services/dictS
 import { ROOT_PICTOGRAM_SVGS } from './data/pictogramData.js';
 import { HANZI_ETYMOLOGY, PHONETIC_FAMILIES, RADICAL_FAMILIES } from './data/etymologyData.js';
 import { getCharacterVisualScene } from './services/visualSceneEngine.js';
+import { CHUNK_CATEGORIES, TAIWAN_CHUNKS } from './data/chunkData.js';
 
 const STORAGE_STATE_KEY = 'bopomofo_hanzi_app_state_v1';
 
@@ -56,6 +64,7 @@ function loadState() {
   const defaults = {
     targetGoal: 100,
     masteredZhuyin: [],
+    masteredChunks: [],
     hanziStatus: {}, // { [id]: 'known' | 'learning' | 'again' }
     customHanzi: [],
     todayDate: getTodayStr(),
@@ -107,6 +116,7 @@ const ui = {
   hanziDeckPos: 0,
   hanziShuffled: false,
   hanziBlindTest: false, // true면 백지 쓰기 테스트 모드 (밑그림 & 상단 한자 숨김)
+  hanziAudioFirstStage: null, // null(꺼짐) | 0(소리만) | 1(주음공개) | 2(한자공개)
   hanziRevealed: false,
   showPictogramOverlay: true, // Feature 1: 뿌리 상형문자 SVG 그림 패드 오버레이
   writeStreak: 0,
@@ -122,9 +132,19 @@ const ui = {
   hwCandidates: [],
   hwPickedChar: '',
 
-  // AI 발음 코치 탭
-  coachCategory: 'zhuyin', // 'zhuyin' | 'hanzi'
+  // 🎧 실전회화(청크) 섀도잉 & 발음 코치 탭
+  coachCategory: 'chunk', // 'chunk' (실전 문장 100) | 'zhuyin' | 'hanzi'
   coachIndex: 0,
+  chunkCatFilter: 'all',
+  chunkGoalOnly: false,
+  chunkShuffled: false,
+  chunkDeckIds: [],
+  chunkDeckPos: 0,
+  chunkAudioFirst: true, // '소리 선행 → 주음 확인 → 한자 매칭' 3단계 모드 (기본 ON)
+  chunkStage: 0, // 0: 소리만 -> 1: 주음 공개 -> 2: 한자+어원 공개
+  autoPingPong: true, // 녹음 종료 즉시 '원어민 ➔ 내 목소리' 자동 교차 재생
+  pingPongPhase: 'idle', // 'idle' | 'native' | 'user'
+  livePitchPoints: [],
   isRecording: false,
   isAnalyzing: false,
   lastRecording: null,
@@ -388,6 +408,19 @@ function renderDashboard() {
       </div>
       <button type="button" class="soft-btn" style="width:100%; margin-top:8px; background:#fffbeb; border-color:#fde68a; color:#92400e;" data-action="open-pictogram-course">
         🎨 뿌리 상형문자 그림 겹쳐쓰기 & 레고 분해 체험하기 →
+      </button>
+    </section>
+
+    <section class="card" style="background:linear-gradient(135deg, #eef2ff 0%, #f0f9ff 100%); border-color:#c7d2fe;">
+      <div class="section-title">
+        <span>🎧 소리 선행 · 대만 실전 청크 섀도잉</span>
+        <span class="badge primary">체화 ${(appState.masteredChunks || []).length}/${TAIWAN_CHUNKS.length}문장</span>
+      </div>
+      <p style="font-size:12px; color:#312e81; line-height:1.45; margin:-2px 0 10px;">
+        한자를 가린 채 <strong>① 원어민 소리 → ② 주음부호(ㄅㄆ) → ③ 번체 한자</strong> 순서로 말문을 틔우고, 녹음 즉시 <strong>원어민↔내 목소리 자동 교차 비교 & 성조 높낮이 그래프</strong>를 확인해보세요!
+      </p>
+      <button type="button" class="primary-btn full-w" data-action="open-chunk-coach">
+        🎧 실전 문장 100선 소리선행 훈련 시작하기 →
       </button>
     </section>
 
@@ -776,7 +809,11 @@ function renderHanziSplitTraceView() {
   const item = getHanziById(targetId) || getAllHanzi()[0];
   const parsed = parseZhuyinSyllable(item.zhuyin);
   const status = appState.hanziStatus[item.id];
-  const maskForTest = ui.hanziBlindTest && !ui.hanziRevealed;
+  const isAudioFirstOn = ui.hanziAudioFirstStage !== null;
+  const hideZyForAudioFirst = isAudioFirstOn && ui.hanziAudioFirstStage < 1 && !ui.hanziRevealed;
+  const maskForTest =
+    (ui.hanziBlindTest && !ui.hanziRevealed) ||
+    (isAudioFirstOn && ui.hanziAudioFirstStage < 2 && !ui.hanziRevealed);
   const etym = HANZI_ETYMOLOGY[item.trad] || null;
   const visualScene = getCharacterVisualScene(item.trad);
 
@@ -807,25 +844,32 @@ function renderHanziSplitTraceView() {
     <section class="split-top-half">
       <div class="split-toolbar">
         <button type="button" class="chip-action" data-action="hanzi-back-grid">⊞ 바둑판</button>
-        <div style="display:flex; gap:4px; align-items:center;">
+        <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
           <button type="button" class="chip-action ${ui.hanziShuffled ? 'shuffle-on' : 'active'}" data-action="hanzi-toggle-shuffle">
             ${ui.hanziShuffled ? `🔀 셔플 (${ui.hanziDeckPos + 1}/${ui.hanziDeckIds.length})` : `🔢 순차 (${ui.hanziDeckPos + 1}/${ui.hanziDeckIds.length})`}
           </button>
           ${ui.hanziShuffled ? `<button type="button" class="chip-action" data-action="hanzi-reshuffle" title="다시 섞기">🔄</button>` : ''}
+          <button type="button" class="chip-action ${isAudioFirstOn ? 'active' : ''}" data-action="hanzi-toggle-audiofirst">
+            ${isAudioFirstOn ? '🎧 소리선행ON' : '🎧 소리선행'}
+          </button>
           <button type="button" class="chip-action ${ui.hanziBlindTest ? 'active' : ''}" data-action="hanzi-toggle-blind">
-            ${ui.hanziBlindTest ? '📝 백지테스트' : '👁️ 밑그림ON'}
+            ${ui.hanziBlindTest ? '📝 백지' : '👁️ 밑그림'}
           </button>
         </div>
       </div>
 
       <div class="split-char-showcase" style="gap:8px;">
-        <!-- 좌측: 2,500자 전 범위 컬러 SVG 시각 연상 그림 카드 (즉시 표시!) -->
+        <!-- 좌측: 2,500자 전 범위 컬러 SVG 시각 연상 그림 카드 -->
         <div class="dual-visual-card" data-action="open-etymology-modal" data-id="${item.id}" title="크게 보기">
-          <svg viewBox="0 0 100 100" width="56" height="56">${visualScene.cardSvg}</svg>
+          ${
+            isAudioFirstOn && maskForTest
+              ? `<span style="font-size:26px;">🔊</span><span style="font-size:9.5px; font-weight:800; color:#92400e;">귀로 먼저!</span>`
+              : `<svg viewBox="0 0 100 100" width="56" height="56">${visualScene.cardSvg}</svg>`
+          }
         </div>
 
         <!-- 중앙: 대만식 세로 주음 + 번체 한자 -->
-        ${renderTwCharBox(item.trad, item.zhuyin, { maskHanzi: maskForTest, hideZhuyin: false })}
+        ${renderTwCharBox(item.trad, item.zhuyin, { maskHanzi: maskForTest, hideZhuyin: hideZyForAudioFirst })}
 
         <!-- 우측: 훈음·뜻 + 즉시 노출된 레고 조립 블록 -->
         <div class="split-char-info">
@@ -834,12 +878,23 @@ function renderHanziSplitTraceView() {
             <span class="badge" style="padding:2px 7px; font-size:10.5px;">${item.strokes}획·${escapeHtml(etymBadgeType)}</span>
             ${status === 'known' ? '<span class="badge good" style="padding:2px 6px; font-size:10px;">✅</span>' : ''}
           </div>
-          <div class="hun" style="margin-top:2px;">${escapeHtml(item.korHunEum)} <span style="font-size:12px; font-weight:600; color:var(--text-sub);">(${escapeHtml(item.meaning)})</span></div>
+          <div class="hun" style="margin-top:2px;">
+            ${
+              hideZyForAudioFirst
+                ? `<span style="color:var(--primary-dark);">뜻 힌트: ${escapeHtml(item.meaning)}</span>`
+                : `${escapeHtml(item.korHunEum)} <span style="font-size:12px; font-weight:600; color:var(--text-sub);">(${escapeHtml(item.meaning)})</span>`
+            }
+          </div>
           ${
-            !maskForTest
+            isAudioFirstOn && ui.hanziAudioFirstStage < 2 && !ui.hanziRevealed
               ? `
+            <button type="button" class="primary-btn" style="margin-top:4px; padding:5px 10px; font-size:11.5px;" data-action="hanzi-advance-audiofirst">
+              ${ui.hanziAudioFirstStage === 0 ? '👉 1단계: ㄅㄆ 주음 확인하기' : '👉 2단계: 漢字 정답·그림 공개'}
+            </button>`
+              : !maskForTest
+                ? `
             <div class="inline-lego-pills">
-              <span class="inline-lego-tag meaning">${escapeHtml(radIcon)} ${escapeHtml(radVar)} (${escapeHtml(radKor)})</span>
+              <span class="inline-lego-tag meaning">${escapeHtml(radIcon)} ${escapeHtml(radVar)} (${escapeHtml(radKor)})</span>`
               ${
                 compCh
                   ? `<span style="font-size:11px; color:var(--text-muted); font-weight:900;">+</span>
@@ -1362,12 +1417,210 @@ function renderDictTab() {
 }
 
 // ============================================================================
-// TAB 5: AI 주음부호·한자 발음 교정 코치
+// TAB 5: 🎧 소리 선행 3단계 실전 청크(문장) 섀도잉 & 무AI 성조 피치 코치
 // ============================================================================
+function getFilteredChunkList() {
+  let list = TAIWAN_CHUNKS;
+  if (ui.chunkGoalOnly) {
+    list = list.filter((c) => c.goalTier <= Math.max(100, appState.targetGoal));
+    if (!list.length) list = TAIWAN_CHUNKS.slice(0, 20);
+  }
+  if (ui.chunkCatFilter !== 'all') {
+    list = list.filter((c) => c.cat === ui.chunkCatFilter);
+  }
+  return list.length ? list : TAIWAN_CHUNKS;
+}
+
+function syncChunkDeck({ shuffle = false, focusId = null } = {}) {
+  const baseIds = getFilteredChunkList().map((c) => c.id);
+  ui.chunkShuffled = shuffle;
+  ui.chunkDeckIds = shuffle ? shuffleArray(baseIds) : baseIds;
+  if (focusId != null) {
+    const idx = ui.chunkDeckIds.indexOf(focusId);
+    ui.chunkDeckPos = idx >= 0 ? idx : 0;
+  } else {
+    ui.chunkDeckPos = 0;
+  }
+  ui.chunkStage = ui.chunkAudioFirst ? 0 : 2;
+  ui.lastDiagnosis = null;
+  ui.lastRecording = null;
+  ui.livePitchPoints = [];
+}
+
+function getCurrentChunk() {
+  if (!ui.chunkDeckIds.length) {
+    syncChunkDeck({ shuffle: ui.chunkShuffled });
+  }
+  if (ui.chunkDeckPos >= ui.chunkDeckIds.length) ui.chunkDeckPos = 0;
+  if (ui.chunkDeckPos < 0) ui.chunkDeckPos = ui.chunkDeckIds.length - 1;
+  const cid = ui.chunkDeckIds[ui.chunkDeckPos];
+  return TAIWAN_CHUNKS.find((c) => c.id === cid) || TAIWAN_CHUNKS[0];
+}
+
+function buildUserPitchPathsSvg(points, width = 320) {
+  if (!points || !points.length) return '';
+  const padX = 18;
+  const usableW = width - padX * 2;
+  const segments = [];
+  let cur = [];
+
+  for (const pt of points) {
+    if (pt.y === null || pt.y === undefined) {
+      if (cur.length >= 2) segments.push(cur);
+      cur = [];
+    } else {
+      const sx = (padX + pt.x * usableW).toFixed(1);
+      const sy = Math.max(10, Math.min(88, pt.y)).toFixed(1);
+      cur.push(`${sx},${sy}`);
+    }
+  }
+  if (cur.length >= 2) segments.push(cur);
+
+  return segments
+    .map(
+      (seg) =>
+        `<polyline points="${seg.join(' ')}" fill="none" stroke="#34d399" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />`
+    )
+    .join('');
+}
+
+function updateLivePitchDom(points) {
+  const grp = document.getElementById('userPitchPathGroup');
+  if (!grp) return;
+  grp.innerHTML = buildUserPitchPathsSvg(points, 320);
+}
+
+/**
+ * 목표 음절 배열([{ label, tone }])의 표준 성조 궤적(점선) + 내 실시간 음높이 궤적(초록 실선) SVG
+ */
+function renderPitchContourStudioHtml(syllables, userPitchPoints, { hideLabels = false } = {}) {
+  const W = 320;
+  const H = 96;
+  const padX = 18;
+  const usableW = W - padX * 2;
+  const n = Math.max(1, syllables.length);
+  const slotW = usableW / n;
+
+  const targetShapes = syllables
+    .map((syl, idx) => {
+      const x0 = padX + idx * slotW + slotW * 0.14;
+      const xMid = padX + idx * slotW + slotW * 0.5;
+      const x1 = padX + idx * slotW + slotW * 0.86;
+      const t = syl.tone || 1;
+      let pathHtml = '';
+      if (t === 1) {
+        pathHtml = `<line x1="${x0.toFixed(1)}" y1="20" x2="${x1.toFixed(1)}" y2="20" stroke="#818cf8" stroke-width="2.6" stroke-dasharray="4 3" stroke-linecap="round" />`;
+      } else if (t === 2) {
+        pathHtml = `<line x1="${x0.toFixed(1)}" y1="60" x2="${x1.toFixed(1)}" y2="20" stroke="#818cf8" stroke-width="2.6" stroke-dasharray="4 3" stroke-linecap="round" />`;
+      } else if (t === 3) {
+        // 문장 중간 반3성(21) 또는 단독 3성(214)
+        const endY = idx < n - 1 ? 72 : 44;
+        pathHtml = `<path d="M ${x0.toFixed(1)} 54 Q ${xMid.toFixed(1)} 84 ${x1.toFixed(1)} ${endY}" fill="none" stroke="#818cf8" stroke-width="2.6" stroke-dasharray="4 3" stroke-linecap="round" />`;
+      } else if (t === 4) {
+        pathHtml = `<line x1="${x0.toFixed(1)}" y1="18" x2="${x1.toFixed(1)}" y2="78" stroke="#818cf8" stroke-width="2.6" stroke-dasharray="4 3" stroke-linecap="round" />`;
+      } else {
+        pathHtml = `<circle cx="${xMid.toFixed(1)}" cy="52" r="4" fill="#818cf8" opacity="0.85" />`;
+      }
+
+      const lbl = hideLabels ? `${idx + 1}` : syl.label || '';
+      const fontSize = n > 8 ? '8.5' : n > 5 ? '9.5' : '10.5';
+      return `
+        ${pathHtml}
+        <text x="${xMid.toFixed(1)}" y="92" text-anchor="middle" fill="#94a3b8" font-size="${fontSize}" font-weight="700">${escapeHtml(lbl)}</text>
+      `;
+    })
+    .join('');
+
+  const activeCurve = ui.isRecording ? ui.livePitchPoints : userPitchPoints || [];
+
+  return `
+    <div class="pitch-studio-box">
+      <div class="pitch-studio-head">
+        <span>🎵 무AI 성조 높낮이(Pitch) 비교 그래프</span>
+        <span class="pitch-legend">
+          <span style="color:#a5b4fc;">┄ 목표 성조</span>
+          <span style="color:#34d399;">━ 내 목소리 음높이</span>
+        </span>
+      </div>
+      <svg class="pitch-svg-canvas" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="성조 음높이 비교 그래프">
+        <line x1="${padX}" y1="20" x2="${W - padX}" y2="20" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
+        <line x1="${padX}" y1="50" x2="${W - padX}" y2="50" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
+        <line x1="${padX}" y1="78" x2="${W - padX}" y2="78" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
+        <text x="4" y="23" fill="#64748b" font-size="8.5" font-weight="700">고</text>
+        <text x="4" y="53" fill="#64748b" font-size="8.5" font-weight="700">중</text>
+        <text x="4" y="81" fill="#64748b" font-size="8.5" font-weight="700">저</text>
+        ${targetShapes}
+        <g id="userPitchPathGroup">${buildUserPitchPathsSvg(activeCurve, W)}</g>
+      </svg>
+      ${
+        ui.pingPongPhase !== 'idle'
+          ? `
+        <div class="pingpong-banner ${ui.pingPongPhase === 'user' ? 'user-turn' : ''}">
+          ${
+            ui.pingPongPhase === 'native'
+              ? '🔊 1. 원어민 발음 재생 중... (곧 내 목소리가 바로 이어집니다!)'
+              : '🎧 2. 내 녹음 목소리 재생 중! 원어민 억양과 비교해 들어보세요'
+          }
+        </div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function evaluateChunkSpeechMatch(heardRaw, chunk) {
+  const cleanTargetChars = chunk.tokens.filter((t) => !t.punct).map((t) => t.ch);
+  const cleanHeard = String(heardRaw || '').replace(/[，。？！、…～\s]/g, '');
+  if (!cleanHeard) {
+    return {
+      hasSpeechText: false,
+      matchPct: 0,
+      heardText: '',
+      summary:
+        '위 초록색 성조 곡선이 점선(목표 성조 높낮이) 흐름을 잘 따라갔는지 확인하고, 원어민↔내 목소리 교차 듣기로 리듬을 맞춰보세요!'
+    };
+  }
+  let matched = 0;
+  for (const ch of cleanTargetChars) {
+    if (cleanHeard.includes(ch)) matched++;
+  }
+  const pct = Math.min(100, Math.round((matched / Math.max(1, cleanTargetChars.length)) * 100));
+  let summary = '';
+  if (pct >= 85) {
+    summary = '🎉 대만 원어민 귀에도 완벽하게 들리는 발음입니다! 리듬이 아주 자연스러워요.';
+  } else if (pct >= 50) {
+    summary = '👍 핵심 단어가 잘 전달되었어요! 주음부호 연음 표시 구간을 살려 한 번 더 따라 해보세요.';
+  } else {
+    summary = '💡 천천히 듣기(🐢)로 성조 높낮이를 확인한 뒤 덩어리째 부드럽게 이어 말해보세요.';
+  }
+  return {
+    hasSpeechText: true,
+    matchPct: pct,
+    heardText: cleanHeard,
+    summary
+  };
+}
+
 function getCurrentCoachTarget() {
+  if (ui.coachCategory === 'chunk') {
+    const chunk = getCurrentChunk();
+    const sylTokens = chunk.tokens.filter((t) => !t.punct);
+    return {
+      isChunk: true,
+      chunk,
+      index: ui.chunkDeckPos,
+      total: ui.chunkDeckIds.length,
+      displayMain: chunk.trad,
+      zhuyin: sylTokens.map((t) => t.spokenZy).join(' '),
+      speakText: chunk.trad,
+      meaning: chunk.kor,
+      syllables: sylTokens.map((t) => ({ label: t.spokenZy, tone: t.tone }))
+    };
+  }
   if (ui.coachCategory === 'zhuyin') {
     const idx = Math.max(0, Math.min(ZHUYIN_SYMBOLS.length - 1, ui.coachIndex));
     const sym = ZHUYIN_SYMBOLS[idx];
+    const p = parseZhuyinSyllable(sym.sample.zhuyin);
     return {
       isSymbol: true,
       index: idx,
@@ -1377,7 +1630,8 @@ function getCurrentCoachTarget() {
       zhuyin: sym.sample.zhuyin,
       speakText: sym.sample.hanzi,
       meaning: sym.sample.meaning,
-      tip: `${sym.articulation} (${sym.commonMistake})`
+      tip: `${sym.articulation} (${sym.commonMistake})`,
+      syllables: [{ label: sym.sample.zhuyin, tone: p.toneNumber }]
     };
   } else {
     const all = getAllHanzi();
@@ -1394,7 +1648,8 @@ function getCurrentCoachTarget() {
       zhuyin: h.zhuyin,
       speakText: h.trad,
       meaning: h.meaning,
-      tip: initInfo ? `성모 ${p.initial} 포인트: ${initInfo.articulation}` : '첫 모음의 입모양과 성조 높낮이를 선명하게 유지해보세요.'
+      tip: initInfo ? `성모 ${p.initial} 포인트: ${initInfo.articulation}` : '첫 모음의 입모양과 성조 높낮이를 선명하게 유지해보세요.',
+      syllables: [{ label: h.zhuyin, tone: p.toneNumber }]
     };
   }
 }
@@ -1405,21 +1660,257 @@ function statusBadgeHtml(status, score) {
   return `<span class="badge fix">교정필요 ${score}점</span>`;
 }
 
-function renderCoachTab() {
+function renderChunkCoachView(topTabsHtml) {
   const target = getCurrentCoachTarget();
-  const parsed = parseZhuyinSyllable(target.zhuyin);
-  const diag = ui.lastDiagnosis;
+  const chunk = target.chunk;
+  const stage = ui.chunkAudioFirst ? ui.chunkStage : 2;
+  const isMastered = (appState.masteredChunks || []).includes(chunk.id);
+  const catObj = CHUNK_CATEGORIES.find((c) => c.id === chunk.cat) || CHUNK_CATEGORIES[0];
+  const goalUnlockedCount = TAIWAN_CHUNKS.filter(
+    (c) => c.goalTier <= Math.max(100, appState.targetGoal)
+  ).length;
+
+  let stageBodyHtml = '';
+  if (stage === 0) {
+    // 1단계: 한자·주음 모두 가리고 귀로 먼저 소리 듣기!
+    stageBodyHtml = `
+      <div class="chunk-reveal-stage">
+        <div style="font-size:12.5px; font-weight:800; color:var(--primary-dark);">
+          👂 한자를 보지 말고 원어민 소리를 먼저 들어보세요!
+        </div>
+        <div class="mystery-syllable-row" aria-label="음절 수 힌트">
+          ${chunk.tokens
+            .map((t) =>
+              t.punct
+                ? `<span class="chunk-punct">${escapeHtml(t.ch)}</span>`
+                : `<span class="mystery-syl-box">🔊</span>`
+            )
+            .join('')}
+        </div>
+        <div style="display:flex; gap:8px; width:100%; justify-content:center;">
+          <button type="button" class="soft-btn" style="font-weight:800; color:var(--primary-dark); background:#eef2ff;" data-action="speak-hanzi" data-text="${escapeHtml(chunk.trad)}">
+            🔊 원어민 소리 듣기
+          </button>
+          <button type="button" class="soft-btn" data-action="speak-hanzi-slow" data-text="${escapeHtml(chunk.trad)}">
+            🐢 천천히 듣기
+          </button>
+        </div>
+        <button type="button" class="reveal-next-btn" data-action="chunk-next-stage">
+          👉 2단계: 들리는 소리를 주음부호(ㄅㄆ)로 확인하기
+        </button>
+      </div>
+    `;
+  } else if (stage === 1) {
+    // 2단계: 주음부호 + 실제 연음 성조만 공개 (한자음 간섭 완벽 차단!)
+    stageBodyHtml = `
+      <div class="chunk-reveal-stage">
+        <div style="font-size:12px; font-weight:800; color:#4338ca;">
+          ㄅㄆ 방금 들은 소리의 주음부호·성조 설계도입니다 (따라 읽어보세요!)
+        </div>
+        <div class="chunk-ruby-wrap">
+          ${chunk.tokens
+            .map((t) => {
+              if (t.punct) return `<span class="chunk-punct">${escapeHtml(t.ch)}</span>`;
+              const changed = t.spokenZy !== t.zy;
+              return `
+                <div class="chunk-token-card ${changed ? 'sandhi-changed' : ''}" data-action="speak-hanzi" data-text="${escapeHtml(t.ch)}">
+                  <span class="chunk-token-zy ${changed ? 'sandhi' : ''}">${escapeHtml(t.spokenZy)}</span>
+                  <span class="chunk-token-hz masked">？</span>
+                  ${changed ? `<span class="chunk-token-kor" style="color:#b45309;">원래 ${escapeHtml(t.zy)}</span>` : ''}
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+        ${
+          chunk.sandhiNotes?.length
+            ? `<div class="sandhi-alert-box">💡 <strong>연음(성조 변화) 팁:</strong> ${chunk.sandhiNotes.map(escapeHtml).join(' · ')}</div>`
+            : ''
+        }
+        <button type="button" class="reveal-next-btn" style="background:linear-gradient(135deg, #059669 0%, #0d9488 100%);" data-action="chunk-next-stage">
+          👉 3단계: 번체 한자(漢字) 짠! 매칭하기
+        </button>
+      </div>
+    `;
+  } else {
+    // 3단계: 번체 한자 + 주음 + 직역 어순 + 글자 클릭 시 그림/레고 모달 즉시 연동!
+    stageBodyHtml = `
+      <div class="chunk-reveal-stage final-open">
+        <div style="font-size:11.5px; font-weight:800; color:#059669;">
+          ✨ 글자를 터치하면 해당 한자의 상형그림 · 레고 분해 · 형제 한자를 바로 볼 수 있어요!
+        </div>
+        <div class="chunk-ruby-wrap">
+          ${chunk.tokens
+            .map((t) => {
+              if (t.punct) return `<span class="chunk-punct">${escapeHtml(t.ch)}</span>`;
+              const changed = t.spokenZy !== t.zy;
+              return `
+                <button type="button" class="chunk-token-card ${changed ? 'sandhi-changed' : ''}"
+                        data-action="chunk-token-tap" data-hid="${t.hid || 0}" data-char="${escapeHtml(t.ch)}">
+                  <span class="chunk-token-zy ${changed ? 'sandhi' : ''}">${escapeHtml(t.spokenZy)}</span>
+                  <span class="chunk-token-hz">${escapeHtml(t.ch)}</span>
+                  <span class="chunk-token-kor">${escapeHtml(t.kor || '')}</span>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+        <div style="font-size:12px; font-weight:700; color:var(--primary-dark); background:#eef2ff; padding:6px 11px; border-radius:9px; width:100%; text-align:center;">
+          🧩 어순 덩어리: ${escapeHtml(chunk.literal)}
+        </div>
+        ${
+          chunk.sandhiNotes?.length
+            ? `<div class="sandhi-alert-box">💡 <strong>실전 연음 법칙:</strong> ${chunk.sandhiNotes.map(escapeHtml).join(' · ')}</div>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  const chunkEval = ui.lastDiagnosis?.isChunkEval ? ui.lastDiagnosis : null;
 
   return `
-    <div class="pill-tabs">
-      <button type="button" class="pill-btn ${ui.coachCategory === 'zhuyin' ? 'active' : ''}" data-action="coach-cat" data-cat="zhuyin">ㄅㄆ 주음 37자 대표음 연습</button>
-      <button type="button" class="pill-btn ${ui.coachCategory === 'hanzi' ? 'active' : ''}" data-action="coach-cat" data-cat="hanzi">漢字 초등한자 발음 연습</button>
+    ${topTabsHtml}
+
+    <div class="pill-tabs" style="margin-top:-4px;">
+      <button type="button" class="pill-btn ${ui.chunkGoalOnly ? 'active' : ''}" data-action="chunk-toggle-goal">
+        🔓 목표 ${appState.targetGoal}자 맞춤 (${goalUnlockedCount})
+      </button>
+      ${CHUNK_CATEGORIES.map(
+        (c) => `
+        <button type="button" class="pill-btn ${ui.chunkCatFilter === c.id ? 'active' : ''}" data-action="chunk-cat" data-cat="${c.id}">
+          ${c.icon} ${escapeHtml(c.label)}
+        </button>`
+      ).join('')}
     </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+        <div style="display:flex; gap:5px; align-items:center;">
+          <button type="button" class="chip-action ${ui.chunkAudioFirst ? 'active' : ''}" data-action="chunk-toggle-audiofirst">
+            ${ui.chunkAudioFirst ? '👂 3단계 소리선행 ON' : '👁️ 한눈에 보기'}
+          </button>
+          <button type="button" class="chip-action ${ui.chunkShuffled ? 'shuffle-on' : ''}" data-action="chunk-toggle-shuffle">
+            ${ui.chunkShuffled ? '🔀 셔플중' : '🔢 순차'}
+          </button>
+        </div>
+        <span style="font-size:12px; font-weight:800; color:var(--text-sub);">
+          ${target.index + 1} / ${target.total} ${isMastered ? '· ✅ 체화됨' : ''}
+        </span>
+      </div>
+
+      <div class="chunk-situation-box">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <span class="badge primary">${catObj.icon} ${escapeHtml(catObj.label)}</span>
+          <span class="badge" style="background:#fff;">핵심 ${chunk.goalTier}자권</span>
+        </div>
+        <div class="chunk-kor-meaning">“${escapeHtml(chunk.kor)}”</div>
+        <div class="chunk-sit-desc">💬 ${escapeHtml(chunk.situation)}</div>
+      </div>
+
+      ${
+        ui.chunkAudioFirst
+          ? `
+        <div class="chunk-stage-stepper" role="group" aria-label="소리 선행 3단계 선택">
+          <button type="button" class="chunk-step-pill ${stage === 0 ? 'current' : 'reached'}" data-action="chunk-set-stage" data-stage="0">
+            1️⃣ 🔊 소리 듣기
+          </button>
+          <button type="button" class="chunk-step-pill ${stage === 1 ? 'current' : stage > 1 ? 'reached' : ''}" data-action="chunk-set-stage" data-stage="1">
+            2️⃣ ㄅㄆ 주음 확인
+          </button>
+          <button type="button" class="chunk-step-pill ${stage === 2 ? 'current' : ''}" data-action="chunk-set-stage" data-stage="2">
+            3️⃣ 漢字 한자 매칭
+          </button>
+        </div>`
+          : ''
+      }
+
+      ${stageBodyHtml}
+
+      <!-- 실시간 성조 높낮이 그래프 + 즉각 원어민↔내 목소리 교차 섀도잉 스튜디오 -->
+      ${renderPitchContourStudioHtml(target.syllables, ui.lastRecording?.pitchCurve, {
+        hideLabels: stage === 0
+      })}
+
+      <div class="shadow-controls-grid">
+        <button type="button" class="soft-btn" data-action="speak-hanzi" data-text="${escapeHtml(chunk.trad)}">
+          🔊 원어민
+        </button>
+        <button type="button" class="soft-btn" data-action="speak-hanzi-slow" data-text="${escapeHtml(chunk.trad)}">
+          🐢 느리게
+        </button>
+        <button type="button" class="shadow-mic-cta ${ui.isRecording ? 'recording' : ''}" data-action="toggle-record" ${ui.isAnalyzing ? 'disabled' : ''}>
+          ${ui.isRecording ? '⏹️ 말하기 완료' : '🎙️ 따라 말하기'}
+        </button>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:9px; flex-wrap:wrap;">
+        <button type="button" class="chip-action ${ui.autoPingPong ? 'active' : ''}" data-action="toggle-auto-pingpong">
+          ⚡ 녹음 후 자동 교차듣기(원어민➔나) ${ui.autoPingPong ? 'ON' : 'OFF'}
+        </button>
+        ${
+          ui.lastRecording?.audioUrl
+            ? `
+          <div style="display:flex; gap:5px;">
+            <button type="button" class="chip-action active" data-action="replay-pingpong">🔁 원어민↔나 비교</button>
+            <button type="button" class="chip-action" data-action="play-my-audio">▶️ 내 소리만</button>
+          </div>`
+            : ''
+        }
+      </div>
+
+      ${
+        chunkEval
+          ? `
+        <div style="margin-top:10px; background:#f8fafc; border:1.5px solid #cbd5e1; border-radius:13px; padding:10px 12px; font-size:12px;">
+          ${
+            chunkEval.hasSpeechText
+              ? `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                   <span>🎙️ 인식된 발화: <strong class="zh-font" style="color:var(--primary-dark);">${escapeHtml(chunkEval.heardText)}</strong></span>
+                   <span class="badge ${chunkEval.matchPct >= 80 ? 'good' : 'warn'}">전달력 ${chunkEval.matchPct}%</span>
+                 </div>`
+              : ''
+          }
+          <div style="color:var(--text-main); font-weight:700; line-height:1.45;">${escapeHtml(chunkEval.summary)}</div>
+        </div>`
+          : ''
+      }
+
+      <div class="split-nav-footer" style="margin-top:12px;">
+        <button type="button" style="background:var(--surface-soft); color:var(--text-main);" data-action="chunk-prev">← 이전</button>
+        <button type="button" style="background:var(--emerald); color:#fff;" data-action="chunk-master-next" data-id="${chunk.id}">
+          ✅ 입에 붙음 완료 & 다음 →
+        </button>
+        <button type="button" style="background:var(--primary-light); color:var(--primary-dark);" data-action="chunk-next">다음 →</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderCoachTab() {
+  const topTabsHtml = `
+    <div class="pill-tabs">
+      <button type="button" class="pill-btn ${ui.coachCategory === 'chunk' ? 'active' : ''}" data-action="coach-cat" data-cat="chunk">🎧 실전 문장(청크) 100</button>
+      <button type="button" class="pill-btn ${ui.coachCategory === 'zhuyin' ? 'active' : ''}" data-action="coach-cat" data-cat="zhuyin">ㄅㄆ 주음 37 발음</button>
+      <button type="button" class="pill-btn ${ui.coachCategory === 'hanzi' ? 'active' : ''}" data-action="coach-cat" data-cat="hanzi">漢字 한자 발음</button>
+    </div>
+  `;
+
+  if (ui.coachCategory === 'chunk') {
+    return renderChunkCoachView(topTabsHtml);
+  }
+
+  const target = getCurrentCoachTarget();
+  const parsed = parseZhuyinSyllable(target.zhuyin);
+  const diag = ui.lastDiagnosis && !ui.lastDiagnosis.isChunkEval ? ui.lastDiagnosis : null;
+
+  return `
+    ${topTabsHtml}
 
     <div class="card" style="text-align:center;">
       <div class="hanzi-meta-row">
         <span class="badge primary">
-          🎙️ 원어민 비교 & 성모·운모·성조 발음 점검
+          🎙️ 원어민 교차 비교 & 성모·운모·성조 점검
         </span>
         <span>${target.index + 1} / ${target.total}</span>
       </div>
@@ -1433,11 +1924,13 @@ function renderCoachTab() {
         <span class="badge">성조: <strong>${parsed.toneNumber === 5 ? '경성(˙)' : `${parsed.toneNumber}성(${parsed.tone || 'ˉ'})`}</strong></span>
       </div>
 
-      <div style="background:var(--surface-soft); padding:10px 12px; border-radius:12px; font-size:12px; color:var(--text-sub); text-align:left; margin-bottom:12px;">
+      <div style="background:var(--surface-soft); padding:10px 12px; border-radius:12px; font-size:12px; color:var(--text-sub); text-align:left; margin-bottom:10px;">
         💡 <strong>발음 전 체크:</strong> ${escapeHtml(target.tip)}
       </div>
 
-      <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-bottom:8px;">
+      ${renderPitchContourStudioHtml(target.syllables, ui.lastRecording?.pitchCurve)}
+
+      <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin:10px 0 8px;">
         <button type="button" class="soft-btn" data-action="coach-prev">← 이전</button>
         <button type="button" class="soft-btn" data-action="speak-hanzi" data-text="${escapeHtml(target.speakText)}">🔊 원어민</button>
         <button type="button" class="soft-btn" data-action="speak-hanzi-slow" data-text="${escapeHtml(target.speakText)}">🐢 느리게</button>
@@ -1459,7 +1952,7 @@ function renderCoachTab() {
               ? '발음을 분석하고 있습니다...'
               : ui.isRecording
                 ? '크고 또렷하게 발음한 뒤 ⏹️ 버튼을 눌러주세요!'
-                : '마이크를 눌러 발음하고 원어민 소리와 비교해보세요'
+                : '마이크를 눌러 발음하면 원어민 소리와 자동으로 교차 비교해 줍니다!'
           }
         </div>
       </div>
@@ -1467,10 +1960,11 @@ function renderCoachTab() {
       <div style="display:flex; justify-content:center; gap:8px; margin-top:8px; flex-wrap:wrap;">
         ${
           ui.lastRecording?.audioUrl
-            ? `<button type="button" class="soft-btn" data-action="play-my-audio">▶️ 내 녹음 다시 듣기</button>`
+            ? `<button type="button" class="soft-btn" data-action="replay-pingpong">🔁 원어민↔내 목소리 교차듣기</button>
+               <button type="button" class="soft-btn" data-action="play-my-audio">▶️ 내 소리만</button>`
             : ''
         }
-        <button type="button" class="soft-btn" data-action="run-demo-coach">👄 발음 교정 가이드 보기</button>
+        <button type="button" class="soft-btn" data-action="run-demo-coach">👄 입모양 가이드 보기</button>
       </div>
     </div>
 
@@ -2240,21 +2734,42 @@ function mountDictTabInteractive() {
   }
 }
 
+async function runPingPongForCurrentTarget() {
+  if (!ui.lastRecording?.audioUrl) return;
+  const target = getCurrentCoachTarget();
+  await playPingPongComparison(target.speakText, ui.lastRecording.audioUrl, {
+    rate: 0.85,
+    onPhaseChange: (phase) => {
+      ui.pingPongPhase = phase;
+      render();
+    }
+  });
+}
+
 async function handleToggleRecording() {
   const target = getCurrentCoachTarget();
 
   if (!ui.isRecording) {
     try {
+      stopAllPlayback();
+      ui.pingPongPhase = 'idle';
       ui.lastDiagnosis = null;
+      ui.livePitchPoints = [];
       speechListener.start();
-      await recorder.start((bars) => {
-        const container = document.getElementById('waveformBars');
-        if (!container) return;
-        const spans = container.querySelectorAll('span');
-        bars.forEach((h, idx) => {
-          if (spans[idx]) spans[idx].style.height = `${Math.max(6, Math.round((h / 100) * 34))}px`;
-        });
-      });
+      await recorder.start(
+        (bars) => {
+          const container = document.getElementById('waveformBars');
+          if (!container) return;
+          const spans = container.querySelectorAll('span');
+          bars.forEach((h, idx) => {
+            if (spans[idx]) spans[idx].style.height = `${Math.max(6, Math.round((h / 100) * 34))}px`;
+          });
+        },
+        (livePitchPts) => {
+          ui.livePitchPoints = livePitchPts;
+          updateLivePitchDom(livePitchPts);
+        }
+      );
       ui.isRecording = true;
       render();
     } catch (err) {
@@ -2276,7 +2791,12 @@ async function handleToggleRecording() {
     markStudiedToday(`coach:${target.displayMain}`);
     persistState();
 
-    if (hasActiveAiKey()) {
+    if (target.isChunk) {
+      ui.lastDiagnosis = {
+        isChunkEval: true,
+        ...evaluateChunkSpeechMatch(heardText, target.chunk)
+      };
+    } else if (hasActiveAiKey()) {
       const result = await analyzePronunciationWithGemini({
         base64Audio: recResult.base64,
         mimeType: recResult.mimeType,
@@ -2301,6 +2821,9 @@ async function handleToggleRecording() {
   } finally {
     ui.isAnalyzing = false;
     render();
+    if (ui.autoPingPong && ui.lastRecording?.audioUrl) {
+      runPingPongForCurrentTarget();
+    }
   }
 }
 
@@ -2308,9 +2831,15 @@ function setupEvents() {
   document.querySelector('.bottom-nav').addEventListener('click', (e) => {
     const tabBtn = e.target.closest('.nav-tab');
     if (!tabBtn) return;
+    stopAllPlayback();
+    ui.pingPongPhase = 'idle';
     if (ui.isRecording) recorder.cleanup();
     ui.isRecording = false;
     ui.activeTab = tabBtn.dataset.tab;
+    if (ui.activeTab === 'coach' && ui.coachCategory === 'chunk') {
+      if (!ui.chunkDeckIds.length) syncChunkDeck({ shuffle: ui.chunkShuffled });
+      speakMandarin(getCurrentChunk().trad, { rate: 0.85 });
+    }
     render();
     document.getElementById('mainContent').scrollTop = 0;
   });
@@ -2668,6 +3197,27 @@ function setupEvents() {
         render();
         break;
       }
+      case 'hanzi-toggle-audiofirst': {
+        if (ui.hanziAudioFirstStage === null) {
+          ui.hanziAudioFirstStage = 0;
+          ui.hanziRevealed = false;
+          const cur = getHanziById(ui.hanziDeckIds[ui.hanziDeckPos]);
+          if (cur) speakMandarin(cur.trad, { rate: 0.85 });
+          showToast('🎧 소리선행 ON: 소리를 먼저 듣고 → 주음 → 한자 순으로 떠올려보세요!');
+        } else {
+          ui.hanziAudioFirstStage = null;
+          showToast('👁️ 기본 보기 모드로 전환했습니다.');
+        }
+        render();
+        break;
+      }
+      case 'hanzi-advance-audiofirst': {
+        if (ui.hanziAudioFirstStage !== null && ui.hanziAudioFirstStage < 2) {
+          ui.hanziAudioFirstStage++;
+          render();
+        }
+        break;
+      }
       case 'hanzi-toggle-blind': {
         ui.hanziBlindTest = !ui.hanziBlindTest;
         ui.hanziRevealed = false;
@@ -2682,17 +3232,23 @@ function setupEvents() {
       case 'hanzi-prev': {
         ui.hanziDeckPos = (ui.hanziDeckPos - 1 + ui.hanziDeckIds.length) % ui.hanziDeckIds.length;
         ui.hanziRevealed = false;
+        if (ui.hanziAudioFirstStage !== null) ui.hanziAudioFirstStage = 0;
         render();
         const cur = getHanziById(ui.hanziDeckIds[ui.hanziDeckPos]);
-        if (cur && !ui.hanziBlindTest) speakMandarin(cur.trad, { rate: 0.85 });
+        if (cur && (!ui.hanziBlindTest || ui.hanziAudioFirstStage !== null)) {
+          speakMandarin(cur.trad, { rate: 0.85 });
+        }
         break;
       }
       case 'hanzi-next': {
         ui.hanziDeckPos = (ui.hanziDeckPos + 1) % ui.hanziDeckIds.length;
         ui.hanziRevealed = false;
+        if (ui.hanziAudioFirstStage !== null) ui.hanziAudioFirstStage = 0;
         render();
         const cur = getHanziById(ui.hanziDeckIds[ui.hanziDeckPos]);
-        if (cur && !ui.hanziBlindTest) speakMandarin(cur.trad, { rate: 0.85 });
+        if (cur && (!ui.hanziBlindTest || ui.hanziAudioFirstStage !== null)) {
+          speakMandarin(cur.trad, { rate: 0.85 });
+        }
         break;
       }
       case 'hanzi-master-next': {
@@ -2707,9 +3263,12 @@ function setupEvents() {
         }
         ui.hanziDeckPos = (ui.hanziDeckPos + 1) % ui.hanziDeckIds.length;
         ui.hanziRevealed = false;
+        if (ui.hanziAudioFirstStage !== null) ui.hanziAudioFirstStage = 0;
         render();
         const cur = getHanziById(ui.hanziDeckIds[ui.hanziDeckPos]);
-        if (cur && !ui.hanziBlindTest) speakMandarin(cur.trad, { rate: 0.85 });
+        if (cur && (!ui.hanziBlindTest || ui.hanziAudioFirstStage !== null)) {
+          speakMandarin(cur.trad, { rate: 0.85 });
+        }
         break;
       }
 
@@ -2908,36 +3467,201 @@ function setupEvents() {
         break;
       }
 
-      // === AI 발음 코치 ===
+      // === 🎧 실전 문장(청크) 섀도잉 & 발음 코치 ===
+      case 'open-chunk-coach': {
+        ui.coachCategory = 'chunk';
+        ui.activeTab = 'coach';
+        if (!ui.chunkDeckIds.length) syncChunkDeck({ shuffle: false });
+        ui.chunkStage = ui.chunkAudioFirst ? 0 : 2;
+        const cur = getCurrentChunk();
+        speakMandarin(cur.trad, { rate: 0.85 });
+        render();
+        break;
+      }
+      case 'chunk-cat': {
+        stopAllPlayback();
+        ui.pingPongPhase = 'idle';
+        ui.chunkCatFilter = btn.dataset.cat;
+        syncChunkDeck({ shuffle: ui.chunkShuffled });
+        const cur = getCurrentChunk();
+        speakMandarin(cur.trad, { rate: 0.85 });
+        render();
+        break;
+      }
+      case 'chunk-toggle-goal': {
+        stopAllPlayback();
+        ui.pingPongPhase = 'idle';
+        ui.chunkGoalOnly = !ui.chunkGoalOnly;
+        syncChunkDeck({ shuffle: ui.chunkShuffled });
+        showToast(
+          ui.chunkGoalOnly
+            ? `🔓 내 목표(${appState.targetGoal}자) 범위의 실전 문장만 모았습니다!`
+            : '🌏 전체 100개 대만 실전 문장을 표시합니다.'
+        );
+        render();
+        break;
+      }
+      case 'chunk-toggle-audiofirst': {
+        ui.chunkAudioFirst = !ui.chunkAudioFirst;
+        ui.chunkStage = ui.chunkAudioFirst ? 0 : 2;
+        showToast(
+          ui.chunkAudioFirst
+            ? '👂 3단계 소리선행 모드 ON (소리 → 주음 → 한자)'
+            : '👁️ 한눈에 보기 모드 ON'
+        );
+        render();
+        break;
+      }
+      case 'chunk-toggle-shuffle': {
+        const cur = getCurrentChunk();
+        syncChunkDeck({ shuffle: !ui.chunkShuffled, focusId: ui.chunkShuffled ? cur.id : null });
+        showToast(ui.chunkShuffled ? '🔀 실전 문장 순서를 무작위로 섞었습니다!' : '🔢 기본 순서로 전환했습니다.');
+        render();
+        break;
+      }
+      case 'chunk-set-stage': {
+        ui.chunkStage = Number(btn.dataset.stage || 0);
+        if (ui.chunkStage === 0) {
+          speakMandarin(getCurrentChunk().trad, { rate: 0.85 });
+        }
+        render();
+        break;
+      }
+      case 'chunk-next-stage': {
+        if (ui.chunkStage < 2) {
+          ui.chunkStage++;
+          if (ui.chunkStage === 1) {
+            speakMandarin(getCurrentChunk().trad, { rate: 0.78 });
+          }
+          render();
+        }
+        break;
+      }
+      case 'chunk-prev': {
+        stopAllPlayback();
+        ui.pingPongPhase = 'idle';
+        if (!ui.chunkDeckIds.length) syncChunkDeck({ shuffle: ui.chunkShuffled });
+        ui.chunkDeckPos = (ui.chunkDeckPos - 1 + ui.chunkDeckIds.length) % ui.chunkDeckIds.length;
+        ui.chunkStage = ui.chunkAudioFirst ? 0 : 2;
+        ui.lastRecording = null;
+        ui.lastDiagnosis = null;
+        ui.livePitchPoints = [];
+        const prevChunk = getCurrentChunk();
+        speakMandarin(prevChunk.trad, { rate: 0.85 });
+        render();
+        break;
+      }
+      case 'chunk-next': {
+        stopAllPlayback();
+        ui.pingPongPhase = 'idle';
+        if (!ui.chunkDeckIds.length) syncChunkDeck({ shuffle: ui.chunkShuffled });
+        ui.chunkDeckPos = (ui.chunkDeckPos + 1) % ui.chunkDeckIds.length;
+        ui.chunkStage = ui.chunkAudioFirst ? 0 : 2;
+        ui.lastRecording = null;
+        ui.lastDiagnosis = null;
+        ui.livePitchPoints = [];
+        const nextChunk = getCurrentChunk();
+        speakMandarin(nextChunk.trad, { rate: 0.85 });
+        render();
+        break;
+      }
+      case 'chunk-master-next': {
+        stopAllPlayback();
+        ui.pingPongPhase = 'idle';
+        const cid = Number(btn.dataset.id);
+        if (!Array.isArray(appState.masteredChunks)) appState.masteredChunks = [];
+        if (!appState.masteredChunks.includes(cid)) {
+          appState.masteredChunks.push(cid);
+        }
+        markStudiedToday(`chunk:${cid}`);
+        persistState();
+        showToast(`🎉 문장 체화 완료! (${appState.masteredChunks.length}/${TAIWAN_CHUNKS.length}문장)`);
+        if (!ui.chunkDeckIds.length) syncChunkDeck({ shuffle: ui.chunkShuffled });
+        ui.chunkDeckPos = (ui.chunkDeckPos + 1) % ui.chunkDeckIds.length;
+        ui.chunkStage = ui.chunkAudioFirst ? 0 : 2;
+        ui.lastRecording = null;
+        ui.lastDiagnosis = null;
+        ui.livePitchPoints = [];
+        const nextChunk = getCurrentChunk();
+        speakMandarin(nextChunk.trad, { rate: 0.85 });
+        render();
+        break;
+      }
+      case 'chunk-token-tap': {
+        const hid = Number(btn.dataset.hid || 0);
+        const ch = btn.dataset.char || '';
+        if (ch) speakMandarin(ch, { rate: 0.82 });
+        if (hid > 0 && getHanziById(hid)) {
+          openEtymologyModal(hid);
+        } else if (ch) {
+          ui.dictMode = 'type';
+          ui.dictQuery = ch;
+          ui.activeTab = 'dict';
+          render();
+        }
+        break;
+      }
+      case 'toggle-auto-pingpong': {
+        ui.autoPingPong = !ui.autoPingPong;
+        showToast(
+          ui.autoPingPong
+            ? '⚡ 녹음 종료 즉시 [원어민 ➔ 내 목소리]가 자동으로 교차 재생됩니다!'
+            : '수동 재생 모드로 변경했습니다.'
+        );
+        render();
+        break;
+      }
+      case 'replay-pingpong': {
+        runPingPongForCurrentTarget();
+        break;
+      }
       case 'coach-this-hanzi': {
+        stopAllPlayback();
         const id = Number(btn.dataset.id);
         const all = getAllHanzi();
         const idx = all.findIndex((h) => h.id === id);
         ui.coachCategory = 'hanzi';
         ui.coachIndex = idx >= 0 ? idx : 0;
+        ui.lastRecording = null;
         ui.lastDiagnosis = null;
         ui.activeTab = 'coach';
         render();
         break;
       }
       case 'coach-cat': {
+        stopAllPlayback();
+        ui.pingPongPhase = 'idle';
         ui.coachCategory = btn.dataset.cat;
         ui.coachIndex = 0;
+        ui.lastRecording = null;
         ui.lastDiagnosis = null;
+        ui.livePitchPoints = [];
+        if (ui.coachCategory === 'chunk') {
+          if (!ui.chunkDeckIds.length) syncChunkDeck({ shuffle: ui.chunkShuffled });
+          speakMandarin(getCurrentChunk().trad, { rate: 0.85 });
+        }
         render();
         break;
       }
       case 'coach-prev': {
+        stopAllPlayback();
+        ui.pingPongPhase = 'idle';
         const t = getCurrentCoachTarget();
         ui.coachIndex = (ui.coachIndex - 1 + t.total) % t.total;
+        ui.lastRecording = null;
         ui.lastDiagnosis = null;
+        ui.livePitchPoints = [];
         render();
         break;
       }
       case 'coach-next': {
+        stopAllPlayback();
+        ui.pingPongPhase = 'idle';
         const t = getCurrentCoachTarget();
         ui.coachIndex = (ui.coachIndex + 1) % t.total;
+        ui.lastRecording = null;
         ui.lastDiagnosis = null;
+        ui.livePitchPoints = [];
         render();
         break;
       }
@@ -2946,9 +3670,10 @@ function setupEvents() {
         break;
       }
       case 'play-my-audio': {
+        stopAllPlayback();
+        ui.pingPongPhase = 'idle';
         if (ui.lastRecording?.audioUrl) {
-          const audio = new Audio(ui.lastRecording.audioUrl);
-          audio.play();
+          playAudioUrlAsync(ui.lastRecording.audioUrl);
         }
         break;
       }

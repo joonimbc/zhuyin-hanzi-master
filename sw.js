@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bopomofo-hanzi-v10';
+const CACHE_NAME = 'bopomofo-hanzi-v11';
 const ASSETS = [
   '/',
   '/manifest.webmanifest',
@@ -11,6 +11,7 @@ const ASSETS = [
   '/js/data/zhuyinData.js',
   '/js/data/zhuyinStrokeData.js',
   '/js/data/hanziData.js',
+  '/js/data/chunkData.js',
   '/js/data/handwritingIndex.js',
   '/js/data/pictogramData.js',
   '/js/data/etymologyData.js',
@@ -69,9 +70,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 앱 아이콘 실행(페이지 네비게이션: / 또는 /index.html 모두) 시
+  // 앱 아이콘 실행(페이지 네비게이션: / 또는 /index.html) 시
   // 네트워크 우선 + 오프라인 캐시 폴백 + redirected 플래그 완전 제거
-  if (event.request.mode === 'navigate') {
+  const reqPath = new URL(event.request.url).pathname;
+  if (event.request.mode === 'navigate' && (reqPath === '/' || reqPath === '/index.html')) {
     event.respondWith(
       (async () => {
         try {
