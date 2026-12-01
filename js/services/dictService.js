@@ -2,7 +2,7 @@
 import { ZHUYIN_SYMBOLS, parseZhuyinSyllable, getSymbolInfo } from '../data/zhuyinData.js';
 import { getZhuyinStrokeGuide } from '../data/zhuyinStrokeData.js';
 import { HW_DIM, HW_CHARS, HW_STROKES, HW_FEATURES_B64 } from '../data/handwritingIndex.js';
-import { ELEMENTARY_WORDS } from '../data/elementaryWords.js?v=26';
+import { ELEMENTARY_WORDS } from '../data/elementaryWords.js?v=27';
 
 let dictIndex = null;
 let wordIndex = null;
@@ -190,17 +190,9 @@ export function buildDictionaryIndex(allHanzi) {
   return dictIndex;
 }
 
-function buildAutoGlossForWord(word, byTrad) {
-  if (!byTrad) return '';
-  const parts = [];
-  for (const ch of Array.from(word)) {
-    const h = byTrad.get(ch);
-    if (h && h.meaning) {
-      const shortM = h.meaning.split(/[,/(]/)[0].trim();
-      if (shortM) parts.push(`${shortM}(${ch})`);
-    }
-  }
-  return parts.length ? parts.join(' + ') : '';
+function formatWordDisplayMeaning(item) {
+  if (item.meaning) return item.meaning;
+  return `대만 초등 ${item.grade}학년 교과서 어휘`;
 }
 
 function ensureWordIndex(allHanzi) {
@@ -242,10 +234,9 @@ export function getElementaryWordsForChar(char, allHanzi, { limit = 40 } = {}) {
   if (!char) return [];
   const wi = ensureWordIndex(allHanzi);
   const raw = wi.byChar.get(char) || [];
-  const byTrad = dictIndex?.byTrad;
   return raw.slice(0, limit).map((item) => ({
     ...item,
-    displayMeaning: item.meaning || buildAutoGlossForWord(item.word, byTrad)
+    displayMeaning: formatWordDisplayMeaning(item)
   }));
 }
 
@@ -272,7 +263,7 @@ export function searchElementaryWords(rawQuery, allHanzi, { limit = 36 } = {}) {
     seen.add(item.word);
     bucket.push({
       ...item,
-      displayMeaning: item.meaning || buildAutoGlossForWord(item.word, byTrad)
+      displayMeaning: formatWordDisplayMeaning(item)
     });
   };
 

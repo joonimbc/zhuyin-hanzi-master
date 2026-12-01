@@ -33,7 +33,7 @@ import {
   evaluateFreeSpeechFeedback
 } from './services/geminiCoach.js';
 import { StrokeTracePad } from './services/strokeTracer.js?v=25';
-import { buildDictionaryIndex, queryLocalDictionary, getElementaryWordsForChar, recognizeHandwrittenChar, preloadHandwritingModel } from './services/dictService.js?v=26';
+import { buildDictionaryIndex, queryLocalDictionary, getElementaryWordsForChar, recognizeHandwrittenChar, preloadHandwritingModel } from './services/dictService.js?v=27';
 import { ROOT_PICTOGRAM_SVGS } from './data/pictogramData.js';
 import { HANZI_ETYMOLOGY, PHONETIC_FAMILIES, RADICAL_FAMILIES } from './data/etymologyData.js';
 import { getCharacterVisualScene } from './services/visualSceneEngine.js';
