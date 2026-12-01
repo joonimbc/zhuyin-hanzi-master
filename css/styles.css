@@ -2915,6 +2915,74 @@ html, body {
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
 }
 
+/* 🧩 한자 따라쓰기 내 초등 조합 단어 스트립 & 옥편 단어 검색 카드 */
+.inline-words-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 3px 2px;
+  scrollbar-width: none;
+}
+.inline-words-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.word-mini-chip {
+  border: 1px solid #99f6e4;
+  background: #f0fdfa;
+  color: #115e59;
+  border-radius: 9px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.word-mini-chip:active {
+  transform: scale(0.96);
+  background: #ccfbf1;
+}
+.word-mini-chip .w-grade {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #0f766e;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 900;
+}
+.word-mini-chip .w-zy {
+  font-size: 10px;
+  color: #0d9488;
+  opacity: 0.9;
+}
+.word-mini-chip.more-btn {
+  border-color: #cbd5e1;
+  background: var(--surface);
+  color: var(--primary-dark);
+}
+
+.word-result-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface);
+  border: 1.5px solid #ccfbf1;
+  border-left: 4px solid #0f766e;
+  border-radius: 14px;
+  padding: 11px 13px;
+  margin-bottom: 8px;
+  box-shadow: var(--shadow-sm);
+}
+
 @media (min-width: 744px) {
   .passage-char-hz {
     font-size: 26px;

@@ -33,7 +33,7 @@ import {
   evaluateFreeSpeechFeedback
 } from './services/geminiCoach.js';
 import { StrokeTracePad } from './services/strokeTracer.js?v=25';
-import { buildDictionaryIndex, queryLocalDictionary, recognizeHandwrittenChar, preloadHandwritingModel } from './services/dictService.js?v=18';
+import { buildDictionaryIndex, queryLocalDictionary, getElementaryWordsForChar, recognizeHandwrittenChar, preloadHandwritingModel } from './services/dictService.js?v=26';
 import { ROOT_PICTOGRAM_SVGS } from './data/pictogramData.js';
 import { HANZI_ETYMOLOGY, PHONETIC_FAMILIES, RADICAL_FAMILIES } from './data/etymologyData.js';
 import { getCharacterVisualScene } from './services/visualSceneEngine.js';
@@ -855,6 +855,8 @@ function renderHanziSplitTraceView() {
       : [];
   const inlineSiblings = inlineSiblingIds.map((id) => getHanziById(id)).filter(Boolean);
   const siblingGroupLabel = phonKey ? `🔗 [${phonKey}] 가족:` : `🎨 [${radVar}] 가족:`;
+  const charElemWords = getElementaryWordsForChar(item.trad, all, { limit: 60 });
+  const previewElemWords = charElemWords.slice(0, 12);
 
   return `
     <!-- 상단 절반: 클릭 없이 즉시 보이는 [그림+한자 듀얼카드 · 인라인 레고공식 · 전체 연상스토리 · 형제한자 바] -->
@@ -936,6 +938,34 @@ function renderHanziSplitTraceView() {
           ${escapeHtml(etymStoryFull)}
           <span style="font-size:10.5px; color:#b45309; text-decoration:underline; margin-left:4px;">크게보기▸</span>
         </div>
+
+        <!-- 초등 1~6학년 저학년순 조합 단어 바 (터치 시 발음 + 뜻 표시, 전체보기 모달 지원) -->
+        ${
+          previewElemWords.length
+            ? `
+          <div class="inline-words-strip" aria-label="초등 조합 단어 (저학년순)">
+            <span style="font-size:11px; font-weight:900; color:#0f766e; flex-shrink:0;">🧩 초등단어:</span>
+            ${previewElemWords
+              .map(
+                (w) => `
+              <button type="button" class="word-mini-chip"
+                      data-action="speak-elem-word"
+                      data-word="${escapeHtml(w.word)}"
+                      data-zy="${escapeHtml(w.zhuyin)}"
+                      data-mean="${escapeHtml(w.displayMeaning)}"
+                      data-grade="${w.grade}">
+                <span class="w-grade">${w.grade}</span>
+                <span class="zh-font">${escapeHtml(w.word)}</span>
+                <span class="zh-font w-zy">${escapeHtml(w.zhuyin)}</span>
+              </button>`
+              )
+              .join('')}
+            <button type="button" class="word-mini-chip more-btn" data-action="open-char-words-modal" data-char="${escapeHtml(item.trad)}">
+              전체 ${charElemWords.length}개▸
+            </button>
+          </div>`
+            : ''
+        }
 
         <!-- 모달을 열지 않아도 바로 눌러서 이동하는 형제 한자 가로 바 -->
         ${
@@ -1620,20 +1650,44 @@ function renderDictSymbolCard(symInfo) {
   `;
 }
 
+function renderDictWordCard(w) {
+  return `
+    <div class="word-result-card">
+      <div style="flex:1; min-width:0;">
+        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+          <span class="badge primary" style="padding:2px 7px; font-size:10.5px;">초등 ${w.grade}학년</span>
+          <span class="zh-font" style="font-size:24px; font-weight:900; color:var(--text-main); line-height:1.15;">${escapeHtml(w.word)}</span>
+          <span class="zh-font" style="font-size:13px; font-weight:800; color:var(--primary);">${escapeHtml(w.zhuyin)}</span>
+        </div>
+        ${
+          w.displayMeaning
+            ? `<div style="font-size:12.5px; color:var(--text-sub); margin-top:4px;">${escapeHtml(w.displayMeaning)}</div>`
+            : ''
+        }
+      </div>
+      <div style="display:flex; gap:5px; flex-shrink:0;">
+        <button type="button" class="soft-btn" style="padding:6px 10px; font-size:12px;" data-action="speak-hanzi" data-text="${escapeHtml(w.word)}">🔊 듣기</button>
+        <button type="button" class="soft-btn" style="padding:6px 9px; font-size:12px;" data-action="speak-hanzi-slow" data-text="${escapeHtml(w.word)}">🐢</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderDictResultsHtml(queryStr) {
   const res = queryLocalDictionary(queryStr, getAllHanzi());
+  const wordResults = res.wordResults || [];
 
   if (res.mode === 'empty') {
     return `
       <div class="card" style="text-align:center; padding:18px 14px;">
         <div style="font-size:13px; font-weight:800; color:var(--primary-dark); margin-bottom:8px;">
-          💡 AI·인터넷 없이 로컬 2,500자 DB에서 0.001초 만에 찾아줍니다!
+          💡 AI·인터넷 없이 초등 3,098자 + 8,220개 단어를 0.001초 만에 찾아줍니다!
         </div>
         <div style="font-size:12px; color:var(--text-sub); margin-bottom:10px;">
-          아래 예시를 눌러보거나, 주음부호만·한자(번체/간체/단어)만·한국어 뜻을 자유롭게 입력해 보세요.
+          한자 1글자뿐 아니라 <strong>단어(火車·公車·學校), 한국어(버스·출근), 한글 발음(워쓰·니하오), 주음부호</strong>로 바로 검색해 보세요.
         </div>
         <div style="display:flex; gap:6px; justify-content:center; flex-wrap:wrap;">
-          ${['ㄒㄩㄝ', 'ㄓㄨㄥ', 'ㄕ', '學校', '臺灣', '배우다', '물']
+          ${['火車', '公車', '버스', '워쓰', 'ㄒㄩㄝ', '學校', '배우다']
             .map(
               (sample) =>
                 `<button type="button" class="soft-btn" style="font-size:12px; padding:6px 11px;" data-action="dict-quick-sample" data-q="${escapeHtml(sample)}">${escapeHtml(sample)}</button>`
@@ -1675,19 +1729,25 @@ function renderDictResultsHtml(queryStr) {
     html += renderDictSymbolCard(res.symbolHit);
   }
 
-  if (!res.results.length && !res.symbolHit) {
+  if (!res.results.length && !wordResults.length && !res.symbolHit) {
     html += `
       <div class="card" style="text-align:center; padding:24px 14px;">
         <div style="font-size:28px;">🔎</div>
-        <div style="font-size:14px; font-weight:800; margin-top:6px;">'${escapeHtml(queryStr)}'에 해당하는 초등 2,500자 항목이 없습니다.</div>
+        <div style="font-size:14px; font-weight:800; margin-top:6px;">'${escapeHtml(queryStr)}'에 해당하는 한자·단어 항목이 없습니다.</div>
         <div style="font-size:12px; color:var(--text-sub); margin-top:4px;">주음부호는 성조 없이(예: ㄒㄩㄝ) 입력해도 1~4성이 모두 검색됩니다!</div>
       </div>
     `;
     return html;
   }
 
+  // 📚 초등 단어 검색 결과 (저학년순 1학년 -> 6학년)
+  if (wordResults.length) {
+    html += `<div style="font-size:12px; font-weight:800; color:#0f766e; margin:6px 2px 8px;">📚 초등 단어 검색 결과 ${wordResults.length}건 (1학년→6학년 순)</div>`;
+    html += wordResults.map((w) => renderDictWordCard(w)).join('');
+  }
+
   if (res.results.length) {
-    html += `<div style="font-size:12px; font-weight:700; color:var(--text-sub); margin:4px 2px 8px;">검색 결과 ${res.results.length}건 ${res.mode === 'zhuyin' && !res.hasExplicitTone ? '(1성→4성·경성 순)' : ''}</div>`;
+    html += `<div style="font-size:12px; font-weight:700; color:var(--text-sub); margin:10px 2px 8px;">漢字 한자 검색 결과 ${res.results.length}건 ${res.mode === 'zhuyin' && !res.hasExplicitTone ? '(1성→4성·경성 순)' : ''}</div>`;
     html += res.results.map((h) => renderSingleDictEntryCard(h)).join('');
   }
 
@@ -1762,7 +1822,7 @@ function renderDictTab() {
       <div class="dict-search-bar">
         <span>🔍</span>
         <input id="dictSearchInput" type="text" value="${escapeHtml(ui.dictQuery)}"
-               placeholder="주음(ㄒㄩㄝ), 한자(學/学/學校), 뜻(배우다)" autocomplete="off" />
+               placeholder="한자·단어(火車/學校)·뜻(버스)·발음(워쓰)·주음(ㄒㄩㄝ)" autocomplete="off" />
         <button type="button" class="soft-btn" style="padding:4px 8px; font-size:11.5px;" data-action="dict-clear-query">✕</button>
         <button type="button" class="chip-action ${ui.showZhuyinKeypad ? 'active' : ''}" data-action="dict-toggle-keypad">
           ㄅㄆ 자판
@@ -3520,6 +3580,40 @@ function setupEvents() {
       }
 
       // === 대만 초등 교과서(康軒·南一·翰林) 과별 연습 액션 ===
+      case 'speak-elem-word': {
+        const w = btn.dataset.word;
+        const zy = btn.dataset.zy || '';
+        const mean = btn.dataset.mean || '';
+        const grade = btn.dataset.grade || '';
+        if (w) {
+          speakMandarin(w, { rate: 0.84 });
+          showToast(`${w} (${zy})${mean ? ` — ${mean}` : ''}${grade ? ` [초등 ${grade}학년]` : ''}`);
+        }
+        break;
+      }
+      case 'open-char-words-modal': {
+        const ch = btn.dataset.char;
+        if (!ch) break;
+        const words = getElementaryWordsForChar(ch, getAllHanzi(), { limit: 80 });
+        const modal = document.getElementById('etymologyModal');
+        const body = document.getElementById('etymologyModalBody');
+        if (!modal || !body) break;
+        body.innerHTML = `
+          <div class="sheet-header">
+            <div>
+              <span class="badge primary">대만 초등 1~6학년 저학년순</span>
+              <h3 style="margin-top:4px;">🧩 '<span class="zh-font">${escapeHtml(ch)}</span>' 조합 초등 단어 (${words.length}개)</h3>
+            </div>
+            <button class="close-btn" data-close="etymologyModal" type="button">✕</button>
+          </div>
+          <p class="sheet-desc">1학년 기초 단어부터 6학년 단어까지 순서대로 정리했습니다. 단어를 누르면 대만 원어민 발음이 재생됩니다.</p>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${words.map((w) => renderDictWordCard(w)).join('')}
+          </div>
+        `;
+        modal.classList.remove('hidden');
+        break;
+      }
       case 'open-textbook': {
         ui.activeTab = 'hanzi';
         ui.hanziMode = 'textbook';

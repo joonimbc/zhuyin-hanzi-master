@@ -2,8 +2,10 @@
 import { ZHUYIN_SYMBOLS, parseZhuyinSyllable, getSymbolInfo } from '../data/zhuyinData.js';
 import { getZhuyinStrokeGuide } from '../data/zhuyinStrokeData.js';
 import { HW_DIM, HW_CHARS, HW_STROKES, HW_FEATURES_B64 } from '../data/handwritingIndex.js';
+import { ELEMENTARY_WORDS } from '../data/elementaryWords.js?v=26';
 
 let dictIndex = null;
+let wordIndex = null;
 let hwMatrix = null;
 let hwNorms = null;
 let mmahMatcher = null;
@@ -188,6 +190,168 @@ export function buildDictionaryIndex(allHanzi) {
   return dictIndex;
 }
 
+function buildAutoGlossForWord(word, byTrad) {
+  if (!byTrad) return '';
+  const parts = [];
+  for (const ch of Array.from(word)) {
+    const h = byTrad.get(ch);
+    if (h && h.meaning) {
+      const shortM = h.meaning.split(/[,/(]/)[0].trim();
+      if (shortM) parts.push(`${shortM}(${ch})`);
+    }
+  }
+  return parts.length ? parts.join(' + ') : '';
+}
+
+function ensureWordIndex(allHanzi) {
+  if (!dictIndex || dictIndex.allHanzi.length !== allHanzi.length) {
+    buildDictionaryIndex(allHanzi);
+  }
+  if (wordIndex) return wordIndex;
+
+  const byChar = new Map();
+  const entries = ELEMENTARY_WORDS.map(([word, zhuyin, meaning, grade]) => {
+    const zyCompact = String(zhuyin || '').replace(/\s+/g, '');
+    const zyToneless = zyCompact.replace(/[ˊˇˋ˙ˉ]/g, '');
+    const obj = {
+      word,
+      zhuyin: zhuyin || '',
+      zyCompact,
+      zyToneless,
+      meaning: meaning || '',
+      grade: Number(grade) || 6
+    };
+    const seenCh = new Set();
+    for (const ch of Array.from(word)) {
+      if (seenCh.has(ch)) continue;
+      seenCh.add(ch);
+      if (!byChar.has(ch)) byChar.set(ch, []);
+      byChar.get(ch).push(obj);
+    }
+    return obj;
+  });
+
+  wordIndex = { entries, byChar };
+  return wordIndex;
+}
+
+/**
+ * 특정 한자와 함께 만들 수 있는 초등 1~6학년 단어를 저학년순(1학년 -> 6학년)으로 반환
+ */
+export function getElementaryWordsForChar(char, allHanzi, { limit = 40 } = {}) {
+  if (!char) return [];
+  const wi = ensureWordIndex(allHanzi);
+  const raw = wi.byChar.get(char) || [];
+  const byTrad = dictIndex?.byTrad;
+  return raw.slice(0, limit).map((item) => ({
+    ...item,
+    displayMeaning: item.meaning || buildAutoGlossForWord(item.word, byTrad)
+  }));
+}
+
+/**
+ * 옥편 단어 통합 검색 (번체/간체 단어 · 주음부호 · 한국어 뜻 · 한글 발음/병음 지원, 저학년순 정렬)
+ */
+export function searchElementaryWords(rawQuery, allHanzi, { limit = 36 } = {}) {
+  const q = String(rawQuery || '').trim();
+  if (!q) return [];
+  const wi = ensureWordIndex(allHanzi);
+  const byTrad = dictIndex?.byTrad;
+  const bySimp = dictIndex?.bySimp;
+
+  const chars = Array.from(q);
+  const hasZhuyin = chars.some(isZhuyinChar);
+  const cjkChars = chars.filter(isCjkHanzi);
+
+  const exact = [];
+  const partial = [];
+  const seen = new Set();
+
+  const pushMatch = (bucket, item) => {
+    if (seen.has(item.word)) return;
+    seen.add(item.word);
+    bucket.push({
+      ...item,
+      displayMeaning: item.meaning || buildAutoGlossForWord(item.word, byTrad)
+    });
+  };
+
+  // 1) 주음부호 단어 검색 (예: "ㄍㄨㄥ ㄔㄜ", "ㄕㄤˋ ㄅㄢ", "ㄏㄨㄛˇ")
+  if (hasZhuyin) {
+    const compact = q.replace(/\s+/g, '');
+    const hasTone = /[ˊˇˋ˙ˉ]/.test(compact);
+    const clean = compact.replace(/ˉ/g, '');
+    const toneless = clean.replace(/[ˊˇˋ˙]/g, '');
+    for (const item of wi.entries) {
+      if (hasTone) {
+        if (item.zyCompact === clean) pushMatch(exact, item);
+        else if (item.zyCompact.includes(clean)) pushMatch(partial, item);
+      } else if (toneless) {
+        if (item.zyToneless === toneless) pushMatch(exact, item);
+        else if (item.zyToneless.includes(toneless)) pushMatch(partial, item);
+      }
+      if (exact.length + partial.length >= limit * 2) break;
+    }
+    return [...exact, ...partial].slice(0, limit);
+  }
+
+  // 2) 한자(번체·간체) 단어 검색 (예: "火車", "公車", "学校", "車")
+  if (cjkChars.length > 0) {
+    // 간체 입력 시 번체로 변환한 검색어도 함께 생성
+    const tradQuery = cjkChars
+      .map((ch) => {
+        if (byTrad?.has(ch)) return ch;
+        const sh = bySimp?.get(ch);
+        return sh && sh[0] ? sh[0].trad : ch;
+      })
+      .join('');
+
+    for (const item of wi.entries) {
+      if (item.word === q || item.word === tradQuery) {
+        pushMatch(exact, item);
+      } else if (item.word.includes(q) || item.word.includes(tradQuery)) {
+        pushMatch(partial, item);
+      }
+      if (exact.length + partial.length >= limit * 2) break;
+    }
+    return [...exact, ...partial].slice(0, limit);
+  }
+
+  // 3) 한국어 뜻 또는 중국어 한글 음차 단어 검색 (예: "버스", "기차", "출근", "워쓰", "니하오")
+  const lower = q.toLowerCase();
+  for (const item of wi.entries) {
+    if (!item.meaning) continue;
+    const mLower = item.meaning.toLowerCase();
+    if (mLower === lower) {
+      pushMatch(exact, item);
+    } else if (mLower.includes(lower)) {
+      pushMatch(partial, item);
+    }
+    if (exact.length + partial.length >= limit * 2) break;
+  }
+
+  // 한글 음차 2음절 이상(예: "워쓰" -> 我是, "니하오" -> 你好) 매칭
+  const phoneticSegments = expandKoreanPhoneticToPinyins(q);
+  if (phoneticSegments.length >= 2 && byTrad) {
+    for (const item of wi.entries) {
+      const wChars = Array.from(item.word);
+      if (wChars.length !== phoneticSegments.length) continue;
+      let ok = true;
+      for (let i = 0; i < wChars.length; i++) {
+        const h = byTrad.get(wChars[i]);
+        if (!h || !phoneticSegments[i].includes(stripPinyinTone(h.pinyin))) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) pushMatch(exact, item);
+      if (exact.length + partial.length >= limit * 2) break;
+    }
+  }
+
+  return [...exact, ...partial].slice(0, limit);
+}
+
 function isZhuyinChar(ch) {
   const code = ch.codePointAt(0) || 0;
   return (code >= 0x3105 && code <= 0x312f) || ch === 'ˊ' || ch === 'ˇ' || ch === 'ˋ' || ch === '˙' || ch === 'ˉ';
@@ -256,6 +420,7 @@ export function queryLocalDictionary(rawQuery, allHanzi) {
       hasExplicitTone,
       symbolHit,
       sentenceBreakdown: null,
+      wordResults: searchElementaryWords(q, allHanzi, { limit: 24 }),
       results: results.slice(0, 80)
     };
   }
@@ -305,6 +470,7 @@ export function queryLocalDictionary(rawQuery, allHanzi) {
       query: q,
       symbolHit: null,
       sentenceBreakdown: cjkChars.length >= 1 ? breakdown : null,
+      wordResults: searchElementaryWords(q, allHanzi, { limit: 30 }),
       results: matchedItems
     };
   }
@@ -376,6 +542,7 @@ export function queryLocalDictionary(rawQuery, allHanzi) {
     query: q,
     symbolHit: null,
     sentenceBreakdown: null,
+    wordResults: searchElementaryWords(q, allHanzi, { limit: 30 }),
     results: [...exactMatches, ...phoneticMatches, ...partialMatches].slice(0, 60)
   };
 }
