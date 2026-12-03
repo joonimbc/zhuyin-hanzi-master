@@ -2,7 +2,9 @@
 import { ZHUYIN_SYMBOLS, parseZhuyinSyllable, getSymbolInfo } from '../data/zhuyinData.js';
 import { getZhuyinStrokeGuide } from '../data/zhuyinStrokeData.js';
 import { HW_DIM, HW_CHARS, HW_STROKES, HW_FEATURES_B64 } from '../data/handwritingIndex.js';
-import { ELEMENTARY_WORDS } from '../data/elementaryWords.js?v=27';
+import { ELEMENTARY_WORDS } from '../data/elementaryWords.js?v=28';
+import { PHRASE_BRIDGE_DATA } from '../data/phraseBridgeData.js?v=28';
+import { TAIWAN_CHUNKS } from '../data/chunkData.js?v=28';
 
 let dictIndex = null;
 let wordIndex = null;
@@ -192,7 +194,21 @@ export function buildDictionaryIndex(allHanzi) {
 
 function formatWordDisplayMeaning(item) {
   if (item.meaning) return item.meaning;
+  if (item.kind === 'idiom') return `대만 초등 ${item.grade}학년 관용구·성어`;
+  if (item.kind === 'phrase') return `대만 초등 ${item.grade}학년 실전 구문`;
   return `대만 초등 ${item.grade}학년 교과서 어휘`;
+}
+
+function hasKoreanChar(str) {
+  return /[\uac00-\ud7a3]/.test(String(str || ''));
+}
+
+function classifyWordKind(word, explicitKind = null) {
+  if (explicitKind) return explicitKind;
+  const len = Array.from(String(word || '')).length;
+  if (len >= 4) return 'idiom';
+  if (len === 3) return 'phrase';
+  return 'word';
 }
 
 function ensureWordIndex(allHanzi) {
@@ -202,42 +218,184 @@ function ensureWordIndex(allHanzi) {
   if (wordIndex) return wordIndex;
 
   const byChar = new Map();
-  const entries = ELEMENTARY_WORDS.map(([word, zhuyin, meaning, grade]) => {
-    const zyCompact = String(zhuyin || '').replace(/\s+/g, '');
+  const byWord = new Map();
+
+  // 1) 큐레이션된 구문·관용구·성어 브리지 데이터를 최우선 맵으로 구성
+  const bridgeMap = new Map();
+  for (const row of PHRASE_BRIDGE_DATA) {
+    const [phrase, zhuyin, meaning, nuance, exampleZh, exampleKo, grade, kind] = row;
+    bridgeMap.set(phrase, {
+      word: phrase,
+      zhuyin: zhuyin || '',
+      meaning: meaning || '',
+      nuance: nuance || '',
+      exampleZh: exampleZh || '',
+      exampleKo: exampleKo || '',
+      grade: Number(grade) || 4,
+      kind: classifyWordKind(phrase, kind),
+      hasRichContext: true
+    });
+  }
+
+  const entries = [];
+  const registerEntry = (rawObj) => {
+    if (!rawObj.word || byWord.has(rawObj.word)) return;
+    const zyCompact = String(rawObj.zhuyin || '').replace(/\s+/g, '');
     const zyToneless = zyCompact.replace(/[ˊˇˋ˙ˉ]/g, '');
     const obj = {
-      word,
-      zhuyin: zhuyin || '',
+      word: rawObj.word,
+      zhuyin: rawObj.zhuyin || '',
       zyCompact,
       zyToneless,
-      meaning: meaning || '',
-      grade: Number(grade) || 6
+      meaning: rawObj.meaning || '',
+      nuance: rawObj.nuance || '',
+      exampleZh: rawObj.exampleZh || '',
+      exampleKo: rawObj.exampleKo || '',
+      grade: Number(rawObj.grade) || 6,
+      kind: classifyWordKind(rawObj.word, rawObj.kind),
+      hasRichContext: Boolean(rawObj.hasRichContext),
+      hasKor: hasKoreanChar(rawObj.meaning)
     };
+    byWord.set(obj.word, obj);
+    entries.push(obj);
+
     const seenCh = new Set();
-    for (const ch of Array.from(word)) {
+    for (const ch of Array.from(obj.word)) {
       if (seenCh.has(ch)) continue;
       seenCh.add(ch);
       if (!byChar.has(ch)) byChar.set(ch, []);
       byChar.get(ch).push(obj);
     }
-    return obj;
-  });
+  };
 
-  wordIndex = { entries, byChar };
+  // 2) ELEMENTARY_WORDS 등록 (bridgeMap에 한국어 해설·예문이 있으면 자동 업그레이드)
+  for (const [word, zhuyin, meaning, grade] of ELEMENTARY_WORDS) {
+    const rich = bridgeMap.get(word);
+    if (rich) {
+      registerEntry({
+        ...rich,
+        zhuyin: rich.zhuyin || zhuyin || '',
+        grade: Math.min(rich.grade, Number(grade) || rich.grade)
+      });
+    } else {
+      registerEntry({
+        word,
+        zhuyin: zhuyin || '',
+        meaning: meaning || '',
+        grade: Number(grade) || 6
+      });
+    }
+  }
+
+  // 3) ELEMENTARY_WORDS에 없던 큐레이션 관용구·구문도 모두 색인에 추가
+  for (const rich of bridgeMap.values()) {
+    registerEntry(rich);
+  }
+
+  // 글자별 색인 정렬: 저학년 우선 + 같은 학년 내에서는 한국어 해설/예문이 있는 유용한 표현 우선
+  for (const list of byChar.values()) {
+    list.sort((a, b) => {
+      if (a.grade !== b.grade) return a.grade - b.grade;
+      if (a.hasRichContext !== b.hasRichContext) return a.hasRichContext ? -1 : 1;
+      if (a.hasKor !== b.hasKor) return a.hasKor ? -1 : 1;
+      return Array.from(a.word).length - Array.from(b.word).length;
+    });
+  }
+
+  wordIndex = { entries, byChar, byWord };
   return wordIndex;
 }
 
 /**
- * 특정 한자와 함께 만들 수 있는 초등 1~6학년 단어를 저학년순(1학년 -> 6학년)으로 반환
+ * 특정 한자와 함께 만들 수 있는 초등 1~6학년 단어·구문·관용구를 저학년순으로 반환
+ * kind: 'all' | 'word' (2자) | 'phrase_idiom' (3~4자 이상 구문·관용구)
  */
-export function getElementaryWordsForChar(char, allHanzi, { limit = 40 } = {}) {
+export function getElementaryWordsForChar(char, allHanzi, { limit = 40, kind = 'all' } = {}) {
   if (!char) return [];
   const wi = ensureWordIndex(allHanzi);
-  const raw = wi.byChar.get(char) || [];
+  let raw = wi.byChar.get(char) || [];
+  if (kind === 'word') {
+    raw = raw.filter((item) => item.kind === 'word');
+  } else if (kind === 'phrase_idiom') {
+    raw = raw.filter((item) => item.kind === 'phrase' || item.kind === 'idiom');
+  }
   return raw.slice(0, limit).map((item) => ({
     ...item,
     displayMeaning: formatWordDisplayMeaning(item)
   }));
+}
+
+/**
+ * 특정 한자 또는 단어가 포함된 대만 실전 회화 청크(문장 덩어리) 검색
+ */
+export function getChunksForQuery(query, { limit = 8 } = {}) {
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const lower = q.toLowerCase();
+  const hits = [];
+  for (const c of TAIWAN_CHUNKS) {
+    if (
+      c.trad.includes(q) ||
+      (c.kor && c.kor.toLowerCase().includes(lower)) ||
+      (c.literal && c.literal.toLowerCase().includes(lower))
+    ) {
+      hits.push(c);
+      if (hits.length >= limit) break;
+    }
+  }
+  return hits;
+}
+
+/**
+ * 단어/관용구 1개의 실제 뜻·뉘앙스·예문·연관 청크를 반환 (교과서 어휘 탭 & 상세 시트용)
+ */
+export function getWordContextDetail(word, allHanzi, fallbackZhuyin = '') {
+  const w = String(word || '').trim();
+  if (!w) return null;
+  const wi = ensureWordIndex(allHanzi);
+  const found = wi.byWord.get(w);
+  const kind = found ? found.kind : classifyWordKind(w);
+
+  // 예문이 아직 없는 일반 2자 단어는 대만 실전 청크에서 해당 단어가 쓰인 실제 문장 자동 매칭
+  let exampleZh = found?.exampleZh || '';
+  let exampleKo = found?.exampleKo || '';
+  if (!exampleZh) {
+    const chunkHit = TAIWAN_CHUNKS.find((c) => c.trad.includes(w));
+    if (chunkHit) {
+      exampleZh = chunkHit.trad;
+      exampleKo = chunkHit.kor;
+    }
+  }
+
+  // 글자별 연관 구문/관용구 최대 6개 수집
+  const relatedIdioms = [];
+  const seenRel = new Set([w]);
+  for (const ch of Array.from(w)) {
+    const list = (wi.byChar.get(ch) || []).filter(
+      (item) => (item.kind === 'phrase' || item.kind === 'idiom') && !seenRel.has(item.word)
+    );
+    for (const item of list.slice(0, 3)) {
+      if (seenRel.has(item.word)) continue;
+      seenRel.add(item.word);
+      relatedIdioms.push({ ...item, displayMeaning: formatWordDisplayMeaning(item) });
+      if (relatedIdioms.length >= 6) break;
+    }
+    if (relatedIdioms.length >= 6) break;
+  }
+
+  return {
+    word: w,
+    zhuyin: found?.zhuyin || fallbackZhuyin || '',
+    meaning: found?.meaning || '',
+    displayMeaning: found ? formatWordDisplayMeaning(found) : '',
+    nuance: found?.nuance || '',
+    exampleZh,
+    exampleKo,
+    grade: found?.grade || 1,
+    kind,
+    hasRichContext: Boolean(found?.hasRichContext || exampleZh),
+    relatedIdioms
+  };
 }
 
 /**

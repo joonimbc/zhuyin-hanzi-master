@@ -33,7 +33,15 @@ import {
   evaluateFreeSpeechFeedback
 } from './services/geminiCoach.js';
 import { StrokeTracePad } from './services/strokeTracer.js?v=25';
-import { buildDictionaryIndex, queryLocalDictionary, getElementaryWordsForChar, recognizeHandwrittenChar, preloadHandwritingModel } from './services/dictService.js?v=27';
+import {
+  buildDictionaryIndex,
+  queryLocalDictionary,
+  getElementaryWordsForChar,
+  getWordContextDetail,
+  getChunksForQuery,
+  recognizeHandwrittenChar,
+  preloadHandwritingModel
+} from './services/dictService.js?v=28';
 import { ROOT_PICTOGRAM_SVGS } from './data/pictogramData.js';
 import { HANZI_ETYMOLOGY, PHONETIC_FAMILIES, RADICAL_FAMILIES } from './data/etymologyData.js';
 import { getCharacterVisualScene } from './services/visualSceneEngine.js';
@@ -855,8 +863,11 @@ function renderHanziSplitTraceView() {
       : [];
   const inlineSiblings = inlineSiblingIds.map((id) => getHanziById(id)).filter(Boolean);
   const siblingGroupLabel = phonKey ? `🔗 [${phonKey}] 가족:` : `🎨 [${radVar}] 가족:`;
-  const charElemWords = getElementaryWordsForChar(item.trad, all, { limit: 60 });
-  const previewElemWords = charElemWords.slice(0, 12);
+  const charElemWords = getElementaryWordsForChar(item.trad, all, { limit: 80 });
+  const char2Words = charElemWords.filter((w) => w.kind === 'word');
+  const charLongPhrases = charElemWords.filter((w) => w.kind === 'phrase' || w.kind === 'idiom');
+  // 1줄 스트립을 간결하게 유지하면서 핵심 2자 단어(최대 6개) + 대표 3~4자 구문·관용구(최대 3개)를 함께 노출!
+  const previewElemWords = [...char2Words.slice(0, 6), ...charLongPhrases.slice(0, 3)];
 
   return `
     <!-- 상단 절반: 클릭 없이 즉시 보이는 [그림+한자 듀얼카드 · 인라인 레고공식 · 전체 연상스토리 · 형제한자 바] -->
@@ -939,29 +950,28 @@ function renderHanziSplitTraceView() {
           <span style="font-size:10.5px; color:#b45309; text-decoration:underline; margin-left:4px;">크게보기▸</span>
         </div>
 
-        <!-- 초등 1~6학년 저학년순 조합 단어 바 (터치 시 발음 + 뜻 표시, 전체보기 모달 지원) -->
+        <!-- 초등 1~6학년 저학년순 조합 단어 · 구문 · 관용구 바 (간결한 1줄 + 터치 시 뜻·예문 시트) -->
         ${
           previewElemWords.length
             ? `
-          <div class="inline-words-strip" aria-label="초등 조합 단어 (저학년순)">
-            <span style="font-size:11px; font-weight:900; color:#0f766e; flex-shrink:0;">🧩 초등단어:</span>
+          <div class="inline-words-strip" aria-label="초등 조합 단어 및 관용구">
+            <span style="font-size:11px; font-weight:900; color:#0f766e; flex-shrink:0;">🧩 단어·관용구:</span>
             ${previewElemWords
-              .map(
-                (w) => `
-              <button type="button" class="word-mini-chip"
-                      data-action="speak-elem-word"
+              .map((w) => {
+                const isLong = w.kind === 'idiom' || w.kind === 'phrase';
+                return `
+              <button type="button" class="word-mini-chip ${w.kind === 'idiom' ? 'idiom-chip' : ''}"
+                      data-action="open-word-context"
                       data-word="${escapeHtml(w.word)}"
-                      data-zy="${escapeHtml(w.zhuyin)}"
-                      data-mean="${escapeHtml(w.displayMeaning)}"
-                      data-grade="${w.grade}">
-                <span class="w-grade">${w.grade}</span>
+                      data-zy="${escapeHtml(w.zhuyin)}">
+                <span class="w-grade">${isLong ? (w.kind === 'idiom' ? '관용' : '구문') : w.grade}</span>
                 <span class="zh-font">${escapeHtml(w.word)}</span>
                 <span class="zh-font w-zy">${escapeHtml(w.zhuyin)}</span>
-              </button>`
-              )
+              </button>`;
+              })
               .join('')}
             <button type="button" class="word-mini-chip more-btn" data-action="open-char-words-modal" data-char="${escapeHtml(item.trad)}">
-              전체 ${charElemWords.length}개▸
+              전체·관용구 ${charElemWords.length}개▸
             </button>
           </div>`
             : ''
@@ -1222,13 +1232,47 @@ function renderTextbookView(modeBar) {
 
   // 단원 상세 연습 화면 (깔끔한 상단 뒤로가기 바 + 3단 세그먼트 탭으로 스크롤 최소화)
   if (ui.textbookLessonIdx !== null && gradeLessons[ui.textbookLessonIdx]) {
+    const allHanzi = getAllHanzi();
     const lesson = gradeLessons[ui.textbookLessonIdx];
-    const passage = getOrBuildLessonPassage(ui.textbookPub, ui.textbookGrade, ui.textbookLessonIdx, lesson);
+    const passage = getOrBuildLessonPassage(
+      ui.textbookPub,
+      ui.textbookGrade,
+      ui.textbookLessonIdx,
+      lesson,
+      (w) => getWordContextDetail(w, allHanzi)?.meaning || ''
+    );
     const lessonEntries = lesson.c.map(([ch, zy, word, wzy]) => {
       const h = getHanziByTradChar(ch);
       const status = h ? appState.hanziStatus[h.id] || 'new' : 'new';
-      return { ch, zy, word: word || ch, wzy: wzy || zy, h, status };
+      const wStr = word || ch;
+      const wCtx = getWordContextDetail(wStr, allHanzi, wzy || zy);
+      const shortMean = (wCtx?.meaning || (h ? h.meaning : '') || '').split(/[;,/]/)[0].trim();
+      return {
+        ch,
+        zy,
+        word: wStr,
+        wzy: wzy || wCtx?.zhuyin || zy,
+        h,
+        status,
+        wordMean: shortMean,
+        wordKind: wCtx?.kind || (Array.from(wStr).length >= 4 ? 'idiom' : Array.from(wStr).length === 3 ? 'phrase' : 'word'),
+        hasRichContext: Boolean(wCtx?.hasRichContext)
+      };
     });
+    // 본문 하단 브리지 바에 중복 없이 노출할 핵심 어휘·관용구 (3~4자 구문·관용구를 앞쪽에 배치)
+    const uniqueLessonWords = [];
+    const seenW = new Set();
+    for (const e of lessonEntries) {
+      if (!e.word || seenW.has(e.word)) continue;
+      seenW.add(e.word);
+      uniqueLessonWords.push(e);
+    }
+    uniqueLessonWords.sort((a, b) => {
+      const aLong = a.wordKind === 'idiom' ? 2 : a.wordKind === 'phrase' ? 1 : 0;
+      const bLong = b.wordKind === 'idiom' ? 2 : b.wordKind === 'phrase' ? 1 : 0;
+      return bLong - aLong;
+    });
+
     const masteredCnt = lessonEntries.filter((e) => e.status === 'known').length;
     const lessonTitle = lesson.t.includes('課') ? lesson.t : `제${ui.textbookLessonIdx + 1}과 ${lesson.t}`;
     const activeLessonTab = ui.textbookLessonTab || 'passage';
@@ -1248,7 +1292,7 @@ function renderTextbookView(modeBar) {
           📖 본문 읽기
         </button>
         <button type="button" class="tb-seg-btn ${activeLessonTab === 'vocab' ? 'active' : ''}" data-action="tb-lesson-tab" data-tab="vocab">
-          🗣️ 어휘 (${lessonEntries.length})
+          🗣️ 어휘·관용구 (${uniqueLessonWords.length})
         </button>
         <button type="button" class="tb-seg-btn ${activeLessonTab === 'hanzi' ? 'active' : ''}" data-action="tb-lesson-tab" data-tab="hanzi">
           ✍️ 생자 쓰기
@@ -1260,7 +1304,7 @@ function renderTextbookView(modeBar) {
           ? `
         <section class="card" style="padding:16px 18px;">
           <div class="section-title" style="flex-wrap:wrap; gap:6px;">
-            <span>${passage.isCurated ? '📖 대만식 본문 읽기' : '📖 어휘 미니 본문'}</span>
+            <span>${passage.hasBridgeExamples ? '📖 관용구·예문 브리지 본문' : passage.isCurated ? '📖 대만식 본문 읽기' : '📖 어휘 미니 본문'}</span>
             <div style="display:flex; gap:6px;">
               <button type="button" class="chip-action ${ui.textbookShowZhuyin ? 'active' : ''}" data-action="tb-toggle-zhuyin">
                 ${ui.textbookShowZhuyin ? '👁️ 주음 ON' : '🙈 주음 숨김'}
@@ -1278,6 +1322,11 @@ function renderTextbookView(modeBar) {
                 <div class="passage-line-actions">
                   <span style="font-size:11px; color:var(--text-muted);">한자 터치 → 발음·뜻</span>
                   <div style="display:flex; gap:6px;">
+                    ${
+                      line.highlightWord
+                        ? `<button type="button" class="chip-action" style="background:#fffbeb; border-color:#fcd34d; color:#92400e;" data-action="open-word-context" data-word="${escapeHtml(line.highlightWord)}">💡 ${escapeHtml(line.highlightWord)} 해설</button>`
+                        : ''
+                    }
                     <button type="button" class="chip-action" data-action="tb-speak-line" data-text="${escapeHtml(line.zh)}">🔊 듣기</button>
                     <button type="button" class="chip-action" data-action="tb-speak-line-slow" data-text="${escapeHtml(line.zh)}">🐢 천천히</button>
                   </div>
@@ -1285,6 +1334,26 @@ function renderTextbookView(modeBar) {
               </div>`
               )
               .join('')}
+          </div>
+
+          <div class="tb-bridge-strip">
+            <div style="font-size:11.5px; font-weight:800; color:var(--text-sub); margin-bottom:4px;">
+              🔗 이 과의 핵심 단어·관용구 (누르면 뜻 · 예문 · 글자 분해)
+            </div>
+            <div class="tb-bridge-chips">
+              ${uniqueLessonWords
+                .map(
+                  (e) => `
+                <button type="button" class="tb-bridge-chip ${e.wordKind === 'idiom' ? 'idiom' : ''}"
+                        data-action="open-word-context"
+                        data-word="${escapeHtml(e.word)}"
+                        data-zy="${escapeHtml(e.wzy)}">
+                  <span class="zh-font">${escapeHtml(e.word)}</span>
+                  ${e.wordMean ? `<span class="b-mean">${escapeHtml(e.wordMean.slice(0, 10))}</span>` : ''}
+                </button>`
+                )
+                .join('')}
+            </div>
           </div>
         </section>`
           : ''
@@ -1295,17 +1364,27 @@ function renderTextbookView(modeBar) {
           ? `
         <section class="card" style="padding:16px 18px;">
           <div class="section-title">
-            <span>🗣️ 핵심 어휘 (語詞) — 터치하면 대만 발음</span>
+            <span>🗣️ 핵심 어휘·관용구 — 터치하면 발음 + 뜻·예문</span>
             <button type="button" class="chip-action active" data-action="tb-play-all-words">🔊 연속 듣기</button>
           </div>
           <div class="tb-vocab-grid">
-            ${lessonEntries
+            ${uniqueLessonWords
               .map(
                 (e) => `
-              <button type="button" class="tb-vocab-chip" data-action="tb-speak-word" data-word="${escapeHtml(e.word)}">
+              <button type="button" class="tb-vocab-chip ${e.wordKind === 'idiom' ? 'is-idiom' : ''}"
+                      data-action="open-word-context"
+                      data-word="${escapeHtml(e.word)}"
+                      data-zy="${escapeHtml(e.wzy)}">
+                ${
+                  e.wordKind === 'idiom'
+                    ? '<span class="tb-vocab-tag">관용구·성어</span>'
+                    : e.wordKind === 'phrase'
+                      ? '<span class="tb-vocab-tag" style="background:#e0f2fe; color:#0369a1;">3자 구문</span>'
+                      : ''
+                }
                 <span class="tb-vocab-zy zh-font">${escapeHtml(e.wzy)}</span>
                 <span class="tb-vocab-word zh-font">${escapeHtml(e.word)}</span>
-                ${e.h ? `<span class="tb-vocab-mean">${escapeHtml(e.h.meaning.slice(0, 14))}</span>` : ''}
+                ${e.wordMean ? `<span class="tb-vocab-mean">${escapeHtml(e.wordMean.slice(0, 16))}</span>` : ''}
               </button>`
               )
               .join('')}
@@ -1651,26 +1730,214 @@ function renderDictSymbolCard(symInfo) {
 }
 
 function renderDictWordCard(w) {
+  const isIdiom = w.kind === 'idiom';
+  const isPhrase = w.kind === 'phrase';
+  const badgeHtml = isIdiom
+    ? `<span class="badge" style="padding:2px 7px; font-size:10.5px; background:#fef3c7; color:#b45309;">관용구·성어 · ${w.grade}학년</span>`
+    : isPhrase
+      ? `<span class="badge" style="padding:2px 7px; font-size:10.5px; background:#e0f2fe; color:#0369a1;">3자 구문 · ${w.grade}학년</span>`
+      : `<span class="badge primary" style="padding:2px 7px; font-size:10.5px;">초등 ${w.grade}학년</span>`;
+
   return `
-    <div class="word-result-card">
+    <div class="word-result-card clickable-card ${isIdiom ? 'is-idiom' : isPhrase ? 'is-phrase' : ''}"
+         data-action="open-word-context"
+         data-word="${escapeHtml(w.word)}"
+         data-zy="${escapeHtml(w.zhuyin || '')}">
       <div style="flex:1; min-width:0;">
         <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-          <span class="badge primary" style="padding:2px 7px; font-size:10.5px;">초등 ${w.grade}학년</span>
-          <span class="zh-font" style="font-size:24px; font-weight:900; color:var(--text-main); line-height:1.15;">${escapeHtml(w.word)}</span>
-          <span class="zh-font" style="font-size:13px; font-weight:800; color:var(--primary);">${escapeHtml(w.zhuyin)}</span>
+          ${badgeHtml}
+          <span class="zh-font" style="font-size:22px; font-weight:900; color:var(--text-main); line-height:1.15;">${escapeHtml(w.word)}</span>
+          <span class="zh-font" style="font-size:12.5px; font-weight:800; color:var(--primary);">${escapeHtml(w.zhuyin)}</span>
         </div>
         ${
           w.displayMeaning
-            ? `<div style="font-size:12.5px; color:var(--text-sub); margin-top:4px;">${escapeHtml(w.displayMeaning)}</div>`
+            ? `<div style="font-size:12.5px; color:var(--text-main); font-weight:600; margin-top:4px;">${escapeHtml(w.displayMeaning)}</div>`
+            : ''
+        }
+        ${
+          w.exampleZh
+            ? `<div class="word-ex-preview"><span class="zh-font" style="color:var(--primary-dark); font-weight:700;">“${escapeHtml(w.exampleZh)}”</span> ${escapeHtml(w.exampleKo || '')}</div>`
             : ''
         }
       </div>
       <div style="display:flex; gap:5px; flex-shrink:0;">
-        <button type="button" class="soft-btn" style="padding:6px 10px; font-size:12px;" data-action="speak-hanzi" data-text="${escapeHtml(w.word)}">🔊 듣기</button>
-        <button type="button" class="soft-btn" style="padding:6px 9px; font-size:12px;" data-action="speak-hanzi-slow" data-text="${escapeHtml(w.word)}">🐢</button>
+        <button type="button" class="soft-btn" style="padding:6px 9px; font-size:12px;" data-action="speak-hanzi" data-text="${escapeHtml(w.word)}">🔊</button>
       </div>
     </div>
   `;
+}
+
+function openWordContextModal(word, fallbackZhuyin = '') {
+  const ctx = getWordContextDetail(word, getAllHanzi(), fallbackZhuyin);
+  if (!ctx) return;
+
+  const modal = document.getElementById('etymologyModal');
+  const body = document.getElementById('etymologyModalBody');
+  if (!modal || !body) return;
+
+  const kindLabel =
+    ctx.kind === 'idiom'
+      ? `관용구 · 성어 (초등 ${ctx.grade}학년)`
+      : ctx.kind === 'phrase'
+        ? `3자 실전 구문 (초등 ${ctx.grade}학년)`
+        : `핵심 어휘 (초등 ${ctx.grade}학년)`;
+
+  const charsHtml = Array.from(ctx.word)
+    .map((ch) => {
+      const h = getHanziByTradChar(ch);
+      return `
+        <button type="button" class="word-ctx-char-btn"
+                ${h ? `data-action="open-etymology-modal" data-id="${h.id}"` : `data-action="speak-hanzi" data-text="${escapeHtml(ch)}"`}>
+          <div class="zh-font" style="font-size:11px; font-weight:800; color:var(--primary);">${escapeHtml(h ? h.zhuyin : '')}</div>
+          <div class="zh-font" style="font-size:24px; font-weight:900; line-height:1.15;">${escapeHtml(ch)}</div>
+          <div style="font-size:10px; color:var(--text-sub); margin-top:2px;">${escapeHtml(h ? h.korHunEum : '')}</div>
+        </button>`;
+    })
+    .join('');
+
+  body.innerHTML = `
+    <div class="sheet-header">
+      <div>
+        <span class="badge ${ctx.kind === 'idiom' ? 'warn' : 'primary'}">${escapeHtml(kindLabel)}</span>
+        <div style="display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; margin-top:5px;">
+          <span class="zh-font" style="font-size:30px; font-weight:900; color:var(--text-main);">${escapeHtml(ctx.word)}</span>
+          <span class="zh-font" style="font-size:15px; font-weight:800; color:var(--primary);">${escapeHtml(ctx.zhuyin)}</span>
+        </div>
+      </div>
+      <button class="close-btn" data-close="etymologyModal" type="button">✕</button>
+    </div>
+
+    <div style="font-size:16px; font-weight:900; color:var(--primary-dark); margin:2px 0 8px;">
+      ${escapeHtml(ctx.displayMeaning || '대만 실전 어휘')}
+    </div>
+
+    <div style="display:flex; gap:7px; margin-bottom:10px;">
+      <button type="button" class="primary-btn" style="flex:1; padding:9px 12px; font-size:13px;" data-action="speak-hanzi" data-text="${escapeHtml(ctx.word)}">
+        🔊 대만 발음 듣기
+      </button>
+      <button type="button" class="soft-btn" style="padding:9px 12px; font-size:13px;" data-action="speak-hanzi-slow" data-text="${escapeHtml(ctx.word)}">
+        🐢 천천히
+      </button>
+    </div>
+
+    ${
+      ctx.nuance
+        ? `<div class="word-ctx-nuance">💡 <strong>이렇게 써요:</strong> ${escapeHtml(ctx.nuance)}</div>`
+        : ''
+    }
+
+    ${
+      ctx.exampleZh
+        ? `
+      <div class="word-ctx-example-box">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <span style="font-size:11.5px; font-weight:900; color:var(--primary-dark);">💬 문맥 속 실전 예문</span>
+          <div style="display:flex; gap:5px;">
+            <button type="button" class="chip-action active" data-action="tb-speak-line" data-text="${escapeHtml(ctx.exampleZh)}">🔊 예문 듣기</button>
+            <button type="button" class="chip-action" data-action="tb-speak-line-slow" data-text="${escapeHtml(ctx.exampleZh)}">🐢</button>
+          </div>
+        </div>
+        <div class="passage-ruby-row">${renderRubyAnnotatedSentence(ctx.exampleZh, { showZhuyin: true })}</div>
+        ${ctx.exampleKo ? `<div class="passage-ko-trans" style="margin-top:6px;">${escapeHtml(ctx.exampleKo)}</div>` : ''}
+      </div>`
+        : ''
+    }
+
+    <div style="margin-top:12px;">
+      <div style="font-size:12px; font-weight:800; color:var(--text-sub);">🧩 글자별 뜻 분해 (터치하면 그림 어원 · 따라쓰기)</div>
+      <div class="word-ctx-chars-row">${charsHtml}</div>
+    </div>
+
+    ${
+      ctx.relatedIdioms && ctx.relatedIdioms.length
+        ? `
+      <div style="margin-top:14px;">
+        <div style="font-size:12px; font-weight:800; color:#92400e; margin-bottom:6px;">🔗 같은 한자가 들어간 확장 구문 · 관용구</div>
+        <div class="tb-bridge-chips">
+          ${ctx.relatedIdioms
+            .map(
+              (r) => `
+            <button type="button" class="tb-bridge-chip ${r.kind === 'idiom' ? 'idiom' : ''}"
+                    data-action="open-word-context"
+                    data-word="${escapeHtml(r.word)}"
+                    data-zy="${escapeHtml(r.zhuyin)}">
+              <span class="zh-font">${escapeHtml(r.word)}</span>
+              <span class="b-mean">${escapeHtml((r.meaning || '').split(/[;,/]/)[0].slice(0, 12))}</span>
+            </button>`
+            )
+            .join('')}
+        </div>
+      </div>`
+        : ''
+    }
+  `;
+
+  modal.classList.remove('hidden');
+}
+
+function openCharWordsModal(ch, filterTab = 'all') {
+  if (!ch) return;
+  const allHanzi = getAllHanzi();
+  const allWords = getElementaryWordsForChar(ch, allHanzi, { limit: 100 });
+  const twoChar = allWords.filter((w) => w.kind === 'word');
+  const longPhrases = allWords.filter((w) => w.kind === 'phrase' || w.kind === 'idiom');
+  const chunks = getChunksForQuery(ch, { limit: 10 });
+
+  const modal = document.getElementById('etymologyModal');
+  const body = document.getElementById('etymologyModalBody');
+  if (!modal || !body) return;
+
+  let listHtml = '';
+  if (filterTab === 'chunk') {
+    listHtml = chunks.length
+      ? chunks
+          .map(
+            (c) => `
+          <div class="word-result-card is-phrase">
+            <div style="flex:1; min-width:0;">
+              <div class="zh-font" style="font-size:18px; font-weight:900; color:var(--text-main);">${escapeHtml(c.trad)}</div>
+              <div style="font-size:12.5px; color:var(--primary-dark); font-weight:700; margin-top:3px;">${escapeHtml(c.kor)}</div>
+              <div style="font-size:11px; color:var(--text-sub); margin-top:2px;">${escapeHtml(c.situation)}</div>
+            </div>
+            <button type="button" class="soft-btn" style="padding:6px 10px; font-size:12px;" data-action="speak-hanzi" data-text="${escapeHtml(c.trad)}">🔊</button>
+          </div>`
+          )
+          .join('')
+      : `<div style="text-align:center; padding:18px; color:var(--text-sub); font-size:12.5px;">수록된 실전 회화 문장이 없습니다.</div>`;
+  } else {
+    const shown =
+      filterTab === 'word'
+        ? twoChar
+        : filterTab === 'phrase_idiom'
+          ? longPhrases
+          : [...longPhrases.slice(0, 8), ...twoChar].slice(0, 60);
+    listHtml = shown.length
+      ? shown.map((w) => renderDictWordCard(w)).join('')
+      : `<div style="text-align:center; padding:18px; color:var(--text-sub); font-size:12.5px;">해당 분류의 어휘가 없습니다.</div>`;
+  }
+
+  body.innerHTML = `
+    <div class="sheet-header">
+      <div>
+        <span class="badge primary">단어 → 구문·관용구 → 실전 문장</span>
+        <h3 style="margin-top:4px;">🧩 '<span class="zh-font">${escapeHtml(ch)}</span>' 확장 어휘·관용구</h3>
+      </div>
+      <button class="close-btn" data-close="etymologyModal" type="button">✕</button>
+    </div>
+
+    <div class="pill-tabs" style="margin:6px 0 10px;">
+      <button type="button" class="pill-btn ${filterTab === 'all' ? 'active' : ''}" data-action="char-words-tab" data-char="${escapeHtml(ch)}" data-tab="all">전체 (${allWords.length})</button>
+      <button type="button" class="pill-btn ${filterTab === 'phrase_idiom' ? 'active' : ''}" data-action="char-words-tab" data-char="${escapeHtml(ch)}" data-tab="phrase_idiom">✨ 구문·관용구 (${longPhrases.length})</button>
+      <button type="button" class="pill-btn ${filterTab === 'word' ? 'active' : ''}" data-action="char-words-tab" data-char="${escapeHtml(ch)}" data-tab="word">2자 단어 (${twoChar.length})</button>
+      <button type="button" class="pill-btn ${filterTab === 'chunk' ? 'active' : ''}" data-action="char-words-tab" data-char="${escapeHtml(ch)}" data-tab="chunk">💬 회화 (${chunks.length})</button>
+    </div>
+
+    <p class="sheet-desc" style="margin-bottom:10px;">카드를 누르면 <strong>발음 + 한국어 뉘앙스 + 실전 예문</strong>을 바로 볼 수 있습니다.</p>
+    <div style="display:flex; flex-direction:column; gap:6px;">
+      ${listHtml}
+    </div>
+  `;
+  modal.classList.remove('hidden');
 }
 
 function renderDictResultsHtml(queryStr) {
@@ -1740,10 +2007,34 @@ function renderDictResultsHtml(queryStr) {
     return html;
   }
 
-  // 📚 초등 단어 검색 결과 (저학년순 1학년 -> 6학년)
+  // 📚 초등 단어 · 구문 · 관용구 검색 결과 (저학년순, 간결한 3단 필터 지원)
   if (wordResults.length) {
-    html += `<div style="font-size:12px; font-weight:800; color:#0f766e; margin:6px 2px 8px;">📚 초등 단어 검색 결과 ${wordResults.length}건 (1학년→6학년 순)</div>`;
-    html += wordResults.map((w) => renderDictWordCard(w)).join('');
+    const longCnt = wordResults.filter((w) => w.kind === 'phrase' || w.kind === 'idiom').length;
+    const twoCnt = wordResults.length - longCnt;
+    const curFilter = ui.dictWordFilter || 'all';
+    const filteredWords =
+      curFilter === 'phrase_idiom'
+        ? wordResults.filter((w) => w.kind === 'phrase' || w.kind === 'idiom')
+        : curFilter === 'word'
+          ? wordResults.filter((w) => w.kind === 'word')
+          : wordResults;
+
+    html += `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin:6px 2px 8px;">
+        <span style="font-size:12px; font-weight:800; color:#0f766e;">📚 어휘·관용구 ${wordResults.length}건 (카드 터치 → 예문)</span>
+        ${
+          longCnt > 0 && twoCnt > 0
+            ? `
+          <div style="display:flex; gap:4px;">
+            <button type="button" class="chip-action ${curFilter === 'all' ? 'active' : ''}" data-action="dict-word-filter" data-filter="all">전체</button>
+            <button type="button" class="chip-action ${curFilter === 'phrase_idiom' ? 'active' : ''}" data-action="dict-word-filter" data-filter="phrase_idiom">✨ 관용구·구문 (${longCnt})</button>
+            <button type="button" class="chip-action ${curFilter === 'word' ? 'active' : ''}" data-action="dict-word-filter" data-filter="word">2자 (${twoCnt})</button>
+          </div>`
+            : ''
+        }
+      </div>
+    `;
+    html += filteredWords.map((w) => renderDictWordCard(w)).join('');
   }
 
   if (res.results.length) {
@@ -3592,26 +3883,27 @@ function setupEvents() {
         break;
       }
       case 'open-char-words-modal': {
-        const ch = btn.dataset.char;
-        if (!ch) break;
-        const words = getElementaryWordsForChar(ch, getAllHanzi(), { limit: 80 });
-        const modal = document.getElementById('etymologyModal');
-        const body = document.getElementById('etymologyModalBody');
-        if (!modal || !body) break;
-        body.innerHTML = `
-          <div class="sheet-header">
-            <div>
-              <span class="badge primary">대만 초등 1~6학년 저학년순</span>
-              <h3 style="margin-top:4px;">🧩 '<span class="zh-font">${escapeHtml(ch)}</span>' 조합 초등 단어 (${words.length}개)</h3>
-            </div>
-            <button class="close-btn" data-close="etymologyModal" type="button">✕</button>
-          </div>
-          <p class="sheet-desc">1학년 기초 단어부터 6학년 단어까지 순서대로 정리했습니다. 단어를 누르면 대만 원어민 발음이 재생됩니다.</p>
-          <div style="display:flex; flex-direction:column; gap:8px;">
-            ${words.map((w) => renderDictWordCard(w)).join('')}
-          </div>
-        `;
-        modal.classList.remove('hidden');
+        openCharWordsModal(btn.dataset.char, 'all');
+        break;
+      }
+      case 'char-words-tab': {
+        openCharWordsModal(btn.dataset.char, btn.dataset.tab || 'all');
+        break;
+      }
+      case 'open-word-context': {
+        const w = btn.dataset.word;
+        const zy = btn.dataset.zy || '';
+        if (w) {
+          ui.textbookPlaySession++;
+          speakMandarin(w, { rate: 0.84 });
+          openWordContextModal(w, zy);
+        }
+        break;
+      }
+      case 'dict-word-filter': {
+        ui.dictWordFilter = btn.dataset.filter || 'all';
+        const box = document.getElementById('dictResultsContainer');
+        if (box) box.innerHTML = renderDictResultsHtml(ui.dictQuery);
         break;
       }
       case 'open-textbook': {

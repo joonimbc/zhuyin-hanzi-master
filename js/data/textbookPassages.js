@@ -208,12 +208,22 @@ export const CURATED_TEXTBOOK_PASSAGES = {
   }
 };
 
+import { PHRASE_BRIDGE_DATA } from './phraseBridgeData.js';
+
+const BRIDGE_LOOKUP = new Map(
+  PHRASE_BRIDGE_DATA.map(([phrase, zhuyin, meaning, nuance, exampleZh, exampleKo, grade, kind]) => [
+    phrase,
+    { phrase, zhuyin, meaning, nuance, exampleZh, exampleKo, grade, kind }
+  ])
+);
+
 /**
  * 단원별 오리지널 읽기 본문 반환:
  * - 1학년 22개 전 단원은 정성껏 작성한 대만식 창작 본문 반환
- * - 2~6학년 단원은 해당 과의 실제 대표 어휘(語詞)로 자연스러운 미니 읽기 연습 문장 자동 생성
+ * - 2~6학년 단원은 해당 과의 실제 대표 구문·관용구 예문(PHRASE_BRIDGE_DATA)과
+ *   어휘 한국어 뜻을 자연스럽게 엮어 '단어 → 구문 → 문장' 간격을 메우는 읽기 지문 자동 구성
  */
-export function getOrBuildLessonPassage(pub, grade, lessonIdx, lesson) {
+export function getOrBuildLessonPassage(pub, grade, lessonIdx, lesson, lookupWordMeaning = null) {
   const key = `${pub}_${grade}_${lessonIdx}`;
   if (CURATED_TEXTBOOK_PASSAGES[key]) {
     return {
@@ -222,45 +232,68 @@ export function getOrBuildLessonPassage(pub, grade, lessonIdx, lesson) {
     };
   }
 
-  const words = (lesson?.c || [])
+  const rawWords = (lesson?.c || [])
     .map((item) => item[2] || item[0])
     .filter(Boolean);
-  const uniqWords = [...new Set(words)];
+  const uniqWords = [...new Set(rawWords)];
   const titleClean = String(lesson?.t || '').replace(/^第.+課[：:\s]*/, '').trim();
 
-  const g1 = uniqWords.slice(0, 3);
-  const g2 = uniqWords.slice(3, 6);
-  const g3 = uniqWords.slice(6, 10);
+  const formatWithGloss = (w) => {
+    const b = BRIDGE_LOOKUP.get(w);
+    if (b?.meaning) return `${w}(${b.meaning.split(',')[0].trim()})`;
+    const m = lookupWordMeaning ? lookupWordMeaning(w) : '';
+    if (m && /[\uac00-\ud7a3]/.test(m)) {
+      return `${w}(${m.split(',')[0].trim()})`;
+    }
+    return w;
+  };
 
   const lines = [];
+  const usedInExamples = new Set();
+
+  // 1) 단원 제목 도입 문장
   if (titleClean) {
     lines.push({
-      zh: `今天我們要學習「${titleClean}」這一課的生字和語詞。`,
-      ko: `오늘은 「${titleClean}」 단원의 새 한자와 어휘를 공부해요.`
+      zh: `這一課的主題是「${titleClean}」，一起把詞語放進句子裡讀吧！`,
+      ko: `이번 과의 주제는 「${titleClean}」입니다. 어휘와 관용구를 문장 속에서 함께 읽어봐요!`
     });
   }
-  if (g1.length) {
+
+  // 2) 이 과의 3~4자 구문·관용구 중 검증된 실제 대만 예문이 있으면 본문에 직접 편입! (최대 3문장)
+  const bridgeHits = uniqWords.map((w) => BRIDGE_LOOKUP.get(w)).filter((b) => b && b.exampleZh);
+  for (const b of bridgeHits.slice(0, 3)) {
+    usedInExamples.add(b.phrase);
     lines.push({
-      zh: `先念念看這些常用的詞語：${g1.join('、')}。`,
-      ko: `먼저 자주 쓰이는 이 어휘들을 읽어 보세요: ${g1.join(', ')}.`
+      zh: b.exampleZh,
+      ko: `${b.exampleKo}  〔핵심표현: ${b.phrase} = ${b.meaning}〕`,
+      highlightWord: b.phrase
     });
   }
-  if (g2.length) {
+
+  // 3) 나머지 핵심 어휘들을 뜻과 함께 엮은 마무리 낭독 문장
+  const remaining = uniqWords.filter((w) => !usedInExamples.has(w));
+  const chunkA = remaining.slice(0, 4);
+  const chunkB = remaining.slice(4, 8);
+
+  if (chunkA.length) {
     lines.push({
-      zh: `接著一起大聲朗讀：${g2.join('、')}。`,
-      ko: `이어서 함께 큰 소리로 읽어 보세요: ${g2.join(', ')}.`
+      zh: `我們也要記住這些實用詞語：${chunkA.join('、')}。`,
+      ko: `이 핵심 어휘들도 꼭 기억해요: ${chunkA.map(formatWithGloss).join(', ')}.`
     });
   }
-  if (g3.length) {
+  if (chunkB.length && lines.length < 5) {
     lines.push({
-      zh: `最後再複習一次：${g3.join('、')}，每一字都要寫得工整喔！`,
-      ko: `마지막으로 한 번 더 복습해요: ${g3.join(', ')}, 한 글자씩 또박또박 써 보세요!`
+      zh: `試著用「${chunkB.join('、')}」各造一個句子，中文會進步得更快喔！`,
+      ko: `「${chunkB.map(formatWithGloss).join(', ')}」로 문장을 만들어 보면 중국어가 훨씬 빨리 늘어요!`
     });
   }
 
   return {
-    isCurated: false,
-    subtitle: '이 과의 실제 생자·어휘로 구성된 미니 낭독 연습 지문',
+    isCurated: bridgeHits.length > 0,
+    hasBridgeExamples: bridgeHits.length > 0,
+    subtitle: bridgeHits.length
+      ? `이 과의 핵심 관용구·구문 ${bridgeHits.length}개를 실전 예문으로 엮은 브리지 본문`
+      : '이 과의 실제 생자·어휘를 뜻과 함께 익히는 미니 낭독 본문',
     lines
   };
 }
