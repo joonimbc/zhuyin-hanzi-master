@@ -41,30 +41,63 @@ export async function onRequestPost(context) {
     return jsonResponse(400, { error: 'geminiPayload가 누락되었습니다.' });
   }
 
-  const allowedModels = new Set(['gemini-2.5-flash', 'gemini-2.5-pro']);
-  const defaultModel = (context.env && context.env.GEMINI_MODEL) || 'gemini-2.5-flash';
-  const model = allowedModels.has(data?.model) ? data.model : defaultModel;
+  const allowedModels = new Set([
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-flash-latest',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro'
+  ]);
+  const defaultModel = (context.env && context.env.GEMINI_MODEL) || 'gemini-3.1-flash-lite';
+  const primaryModel = allowedModels.has(data?.model) ? data.model : defaultModel;
+  const fallbackChain = [
+    primaryModel,
+    'gemini-3.1-flash-lite',
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-flash-latest'
+  ].filter((m, idx, arr) => arr.indexOf(m) === idx);
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  let lastStatus = 502;
+  let lastRespText = JSON.stringify({ error: 'Gemini API 응답을 받지 못했습니다.' });
 
-  try {
-    const upstream = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(geminiPayload)
-    });
+  for (const model of fallbackChain) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    try {
+      const upstream = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(geminiPayload)
+      });
 
-    const respText = await upstream.text();
-    return new Response(respText, {
-      status: upstream.status,
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store'
+      const respText = await upstream.text();
+      lastStatus = upstream.status;
+      lastRespText = respText;
+
+      // 성공이거나, 모델 부재(404)/일시적 과부하(503/429) 외의 명확한 오류면 즉시 반환
+      if (upstream.ok || ![404, 429, 503].includes(upstream.status)) {
+        return new Response(respText, {
+          status: upstream.status,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store'
+          }
+        });
       }
-    });
-  } catch (err) {
-    return jsonResponse(502, {
-      error: `Gemini API 연결 오류: ${err.message || String(err)}`
-    });
+    } catch (err) {
+      lastStatus = 502;
+      lastRespText = JSON.stringify({
+        error: `Gemini API 연결 오류: ${err.message || String(err)}`
+      });
+    }
   }
+
+  return new Response(lastRespText, {
+    status: lastStatus,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store'
+    }
+  });
 }

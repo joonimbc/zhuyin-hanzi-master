@@ -4,7 +4,7 @@
 export async function onRequestGet(context) {
   const hasServerApiKey = Boolean(context.env && context.env.GEMINI_API_KEY);
   const hasTtsApiKey = Boolean(context.env && context.env.GOOGLE_TTS_API_KEY);
-  const model = (context.env && context.env.GEMINI_MODEL) || 'gemini-2.5-flash';
+  const model = (context.env && context.env.GEMINI_MODEL) || 'gemini-3.1-flash-lite';
 
   return new Response(
     JSON.stringify({

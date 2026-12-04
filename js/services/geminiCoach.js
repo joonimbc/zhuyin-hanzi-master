@@ -4,7 +4,7 @@ import { parseZhuyinSyllable, getSymbolInfo } from '../data/zhuyinData.js';
 const STORAGE_KEY_API = 'bopomofo_gemini_api_key';
 const STORAGE_KEY_MODEL = 'bopomofo_gemini_model';
 
-let serverStatus = { hasServerApiKey: false, model: 'gemini-2.5-flash', checked: false };
+let serverStatus = { hasServerApiKey: false, model: 'gemini-3.1-flash-lite', checked: false };
 
 export async function checkServerGeminiStatus() {
   try {
@@ -15,7 +15,7 @@ export async function checkServerGeminiStatus() {
         const data = await res.json();
         serverStatus = {
           hasServerApiKey: Boolean(data.hasServerApiKey),
-          model: data.model || 'gemini-2.5-flash',
+          model: data.model || 'gemini-3.1-flash-lite',
           checked: true
         };
       }
@@ -41,7 +41,7 @@ export function saveApiKey(key) {
 }
 
 export function getSavedModel() {
-  return localStorage.getItem(STORAGE_KEY_MODEL) || serverStatus.model || 'gemini-2.5-flash';
+  return localStorage.getItem(STORAGE_KEY_MODEL) || serverStatus.model || 'gemini-3.1-flash-lite';
 }
 
 export function saveModel(model) {

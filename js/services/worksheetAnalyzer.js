@@ -96,27 +96,33 @@ export async function analyzeWorksheetImage(imageDataUrl, { hintSubject = '', ha
 
   const localKey = getLocalGeminiKey();
   let resp;
+  let data = {};
 
   if (hasServerKey) {
     resp = await fetch('/api/gemini/worksheet', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'gemini-2.5-flash', geminiPayload })
+      body: JSON.stringify({ model: 'gemini-3.1-flash-lite', geminiPayload })
     });
+    data = await resp.json().catch(() => ({}));
   } else if (localKey) {
-    const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(localKey)}`;
-    resp = await fetch(directUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(geminiPayload)
-    });
+    const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'];
+    for (const model of models) {
+      const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(localKey)}`;
+      resp = await fetch(directUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(geminiPayload)
+      });
+      data = await resp.json().catch(() => ({}));
+      if (resp.ok || ![404, 429, 503].includes(resp.status)) break;
+    }
   } else {
     throw new Error('NO_API_KEY');
   }
 
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    const msg = data?.error?.message || data?.error || `API 오류 (HTTP ${resp.status})`;
+  if (!resp || !resp.ok) {
+    const msg = data?.error?.message || data?.error || `API 오류 (HTTP ${resp?.status || 'ERR'})`;
     throw new Error(msg);
   }
 
