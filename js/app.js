@@ -56,13 +56,14 @@ import {
   deleteWorksheet,
   updateWorksheetItem,
   appendWorksheetItem,
-  processImageToDataUrl
-} from './services/worksheetStore.js?v=29';
+  processImageToDataUrl,
+  cropWorksheetRegions
+} from './services/worksheetStore.js?v=33';
 import {
   analyzeWorksheetImage,
   setLocalGeminiKey
-} from './services/worksheetAnalyzer.js?v=32';
-import { renderWorksheetTab } from './views/worksheetView.js?v=32';
+} from './services/worksheetAnalyzer.js?v=33';
+import { renderWorksheetTab } from './views/worksheetView.js?v=33';
 
 const STORAGE_STATE_KEY = 'bopomofo_hanzi_app_state_v1';
 
@@ -180,7 +181,7 @@ const ui = {
   worksheets: [],
   wsSubTab: 'scan', // 'scan' | 'archive' | 'mistakes'
   wsActiveId: null,
-  wsDraftSubject: '國語',
+  wsDraftSubject: 'auto',
   wsDraftImage: '',
   wsDraftTitle: '',
   wsAnalyzing: false,
@@ -4012,13 +4013,14 @@ function setupEvents() {
             hasServerKey: hasActiveAiKey(),
             mode: ui.wsModelMode || 'fast'
           });
+          const croppedItems = await cropWorksheetRegions(ui.wsDraftImage, result.items || []);
           const saved = await saveWorksheet({
-            subject: result.subject || ui.wsDraftSubject || '國語',
-            title: titleVal || result.title || `${ui.wsDraftSubject} 프린트`,
+            subject: result.subject || (ui.wsDraftSubject !== 'auto' ? ui.wsDraftSubject : '國語'),
+            title: titleVal || result.title || `${result.subject || '國語'} 프린트`,
             score: result.score || '',
             summaryKo: result.summaryKo || '',
             imageDataUrl: ui.wsDraftImage,
-            items: result.items || []
+            items: croppedItems
           });
           ui.worksheets = await listWorksheets();
           ui.wsDraftImage = '';
@@ -4050,13 +4052,14 @@ function setupEvents() {
             hasServerKey: hasActiveAiKey(),
             mode: ui.wsModelMode || 'fast'
           });
+          const croppedItems = await cropWorksheetRegions(target.imageDataUrl, result.items || target.items);
           await saveWorksheet({
             ...target,
             subject: result.subject || target.subject,
             title: result.title || target.title,
             score: result.score || target.score,
             summaryKo: result.summaryKo || target.summaryKo,
-            items: result.items || target.items
+            items: croppedItems
           });
           ui.worksheets = await listWorksheets();
           showToast('✨ AI 재분석이 완료되었습니다!');
@@ -4158,20 +4161,52 @@ function setupEvents() {
         if (txt) speakMandarin(txt, { rate: 0.62 });
         break;
       }
-      case 'ws-zoom-photo': {
-        const target = (ui.worksheets || []).find((w) => w.id === btn.dataset.id);
+      case 'ws-zoom-photo':
+      case 'ws-zoom-crop': {
+        let imgSrc = '';
+        let modalTitle = '프린트물 확대 보기';
+        if (action === 'ws-zoom-crop') {
+          const ws = (ui.worksheets || []).find((w) => w.id === btn.dataset.ws);
+          const it = ws?.items?.[Number(btn.dataset.idx)];
+          imgSrc = it?.cropDataUrl || ws?.imageDataUrl || '';
+          modalTitle = `${ws?.title || '프린트'} · ${it?.no || ''}`;
+        } else {
+          const target = (ui.worksheets || []).find((w) => w.id === btn.dataset.id);
+          imgSrc = target?.imageDataUrl || '';
+          modalTitle = target?.title || '프린트물 확대 보기';
+        }
         const modal = document.getElementById('etymologyModal');
         const body = document.getElementById('etymologyModalBody');
-        if (target && target.imageDataUrl && modal && body) {
+        if (imgSrc && modal && body) {
+          const defaultZoom = window.innerWidth < 700 ? 180 : 120;
           body.innerHTML = `
-            <div class="sheet-header">
-              <h3>🖼️ ${escapeHtml(target.title)}</h3>
+            <div class="sheet-header" style="margin-bottom:8px;">
+              <h3 style="font-size:15px;">🔍 ${escapeHtml(modalTitle)}</h3>
               <button class="close-btn" data-close="etymologyModal" type="button">✕</button>
             </div>
-            <img src="${target.imageDataUrl}" alt="" style="width:100%; border-radius:12px; display:block;" />
+            <div class="ws-zoom-controls">
+              <button type="button" class="pill-btn ${defaultZoom === 100 ? 'active' : ''}" data-action="ws-zoom-scale" data-scale="100">1x</button>
+              <button type="button" class="pill-btn ${defaultZoom === 120 ? 'active' : ''}" data-action="ws-zoom-scale" data-scale="120">1.2x</button>
+              <button type="button" class="pill-btn ${defaultZoom === 180 ? 'active' : ''}" data-action="ws-zoom-scale" data-scale="180">1.8x</button>
+              <button type="button" class="pill-btn" data-action="ws-zoom-scale" data-scale="260">2.6x</button>
+              <button type="button" class="pill-btn" data-action="ws-zoom-scale" data-scale="350">3.5x</button>
+            </div>
+            <div class="ws-zoom-viewport">
+              <img id="wsZoomTargetImg" src="${imgSrc}" alt="" style="width:${defaultZoom}%; max-width:none; border-radius:10px; display:block;" />
+            </div>
+            <div style="font-size:11.5px; color:var(--text-sub); text-align:center; margin-top:6px;">
+              👆 손가락으로 좌우·상하 드래그해서 자세히 보세요
+            </div>
           `;
           modal.classList.remove('hidden');
         }
+        break;
+      }
+      case 'ws-zoom-scale': {
+        const scale = Number(btn.dataset.scale || 100);
+        const img = document.getElementById('wsZoomTargetImg');
+        if (img) img.style.width = `${scale}%`;
+        btn.parentElement?.querySelectorAll('.pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
         break;
       }
 

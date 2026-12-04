@@ -145,3 +145,56 @@ export function processImageToDataUrl(fileOrDataUrl, { rotateDeg = 0, maxSide = 
     }
   });
 }
+
+// 각 문항의 bbox([ymin, xmin, ymax, xmax], 0~1000 정규화 좌표)를 브라우저 로컬 Canvas로 잘라
+// 실제 문제·손글씨·빨간펜 캡처를 각 문항 카드와 오답노트에 함께 표시할 수 있게 생성합니다.
+export function cropWorksheetRegions(imageDataUrl, items = []) {
+  return new Promise((resolve) => {
+    if (!imageDataUrl || !Array.isArray(items) || !items.length) {
+      resolve(items);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const W = img.naturalWidth || img.width;
+        const H = img.naturalHeight || img.height;
+        const out = items.map((it) => {
+          const b = Array.isArray(it.bbox) && it.bbox.length === 4 ? it.bbox.map(Number) : null;
+          if (!b || b.some((n) => !Number.isFinite(n))) return it;
+          let [ymin, xmin, ymax, xmax] = b;
+          if (ymax <= ymin || xmax <= xmin) return it;
+          // 여유 패딩 22/1000 추가 (손글씨·빨간펜이 잘리지 않도록)
+          ymin = Math.max(0, ymin - 22);
+          xmin = Math.max(0, xmin - 22);
+          ymax = Math.min(1000, ymax + 22);
+          xmax = Math.min(1000, xmax + 22);
+
+          const sx = Math.round((xmin / 1000) * W);
+          const sy = Math.round((ymin / 1000) * H);
+          const sw = Math.max(24, Math.round(((xmax - xmin) / 1000) * W));
+          const sh = Math.max(24, Math.round(((ymax - ymin) / 1000) * H));
+
+          const maxCropW = 860;
+          const scale = Math.min(1, maxCropW / sw);
+          const cw = Math.max(24, Math.round(sw * scale));
+          const ch = Math.max(24, Math.round(sh * scale));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+          return { ...it, cropDataUrl: canvas.toDataURL('image/jpeg', 0.8) };
+        });
+        resolve(out);
+      } catch {
+        resolve(items);
+      }
+    };
+    img.onerror = () => resolve(items);
+    img.src = imageDataUrl;
+  });
+}

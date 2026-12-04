@@ -1,6 +1,6 @@
 // 📝 프린트물 스캔 · 과목별 로컬 보관함 · 자동 오답노트 뷰 모듈
-import { WORKSHEET_SUBJECTS } from '../services/worksheetStore.js?v=29';
-import { getLocalGeminiKey } from '../services/worksheetAnalyzer.js?v=32';
+import { WORKSHEET_SUBJECTS } from '../services/worksheetStore.js?v=33';
+import { getLocalGeminiKey } from '../services/worksheetAnalyzer.js?v=33';
 
 function getSubjectMeta(id) {
   return WORKSHEET_SUBJECTS.find((s) => s.id === id) || WORKSHEET_SUBJECTS[0];
@@ -63,6 +63,15 @@ function renderWorksheetItemCard(wsId, item, idx, { renderRubyAnnotatedSentence,
           }
         </div>
       </div>
+
+      ${
+        item.cropDataUrl
+          ? `<div class="ws-crop-wrap" data-action="ws-zoom-crop" data-ws="${escapeHtml(wsId)}" data-idx="${idx}" title="터치하면 크게 확대됩니다">
+               <img src="${item.cropDataUrl}" alt="실제 문제 캡처" class="ws-crop-img" />
+               <span class="ws-crop-zoom-badge">🔍 확대</span>
+             </div>`
+          : ''
+      }
 
       ${
         item.zh
@@ -146,7 +155,10 @@ export function renderWorksheetTab(ui, { renderRubyAnnotatedSentence, escapeHtml
             ws.imageDataUrl
               ? `
             <div class="ws-photo-preview-wrap">
-              <img src="${ws.imageDataUrl}" alt="${escapeHtml(ws.title)}" class="ws-photo-img" data-action="ws-zoom-photo" data-id="${escapeHtml(ws.id)}" />
+              <div style="position:relative; cursor:zoom-in;" data-action="ws-zoom-photo" data-id="${escapeHtml(ws.id)}">
+                <img src="${ws.imageDataUrl}" alt="${escapeHtml(ws.title)}" class="ws-photo-img" />
+                <span class="ws-crop-zoom-badge">🔍 사진 터치하여 확대</span>
+              </div>
               <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:8px; flex-wrap:wrap;">
                 <span style="font-size:11.5px; color:var(--text-sub);">🔒 내 기기(로컬)에만 저장된 사진 · ${formatDateShort(ws.createdAt)}</span>
                 <div style="display:flex; gap:6px;">
@@ -162,6 +174,14 @@ export function renderWorksheetTab(ui, { renderRubyAnnotatedSentence, escapeHtml
           ${
             ws.summaryKo
               ? `<div style="margin-top:10px; padding:10px 12px; background:#eef2ff; border-radius:12px; font-size:13px; color:#1e1b4b; line-height:1.45;">📌 ${escapeHtml(ws.summaryKo)}</div>`
+              : ''
+          }
+          ${
+            wrongCount > 0
+              ? `<div style="margin-top:10px; padding:10px 12px; background:#fef2f2; border:1px solid #fecaca; border-radius:12px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                   <span style="font-size:12.5px; font-weight:800; color:#991b1b;">❌ 틀린 문제 ${wrongCount}개가 오답노트에 자동 등록되었습니다!</span>
+                   <button type="button" class="chip-action" style="background:#dc2626; color:#fff; border-color:#dc2626;" data-action="ws-subtab" data-tab="mistakes">오답노트 보기 →</button>
+                 </div>`
               : ''
           }
         </section>
@@ -181,14 +201,16 @@ export function renderWorksheetTab(ui, { renderRubyAnnotatedSentence, escapeHtml
                     .join('')}
                 </div>`
               : `<div style="text-align:center; padding:16px; color:var(--text-sub); font-size:13px;">
-                  아직 분석된 문제가 없습니다. 위 <strong>✨ AI 다시 분석</strong>을 누르거나 아래에서 오답을 직접 추가해 보세요.
+                  아직 분석된 문제가 없습니다. 위 <strong>✨ AI 다시 분석</strong>을 눌러 자동 해석·채점을 실행해 보세요.
                 </div>`
           }
         </section>
 
-        <section class="card" style="padding:14px 16px;">
-          <div class="section-title"><span>➕ 오답 직접 추가하기 (수동 메모)</span></div>
-          <div class="form-stack">
+        <details class="card" style="padding:12px 16px;">
+          <summary style="font-size:12.5px; font-weight:800; color:var(--text-sub); cursor:pointer;">
+            ➕ 혹시 누락된 오답이 있다면 직접 추가 (선택)
+          </summary>
+          <div class="form-stack" style="margin-top:10px;">
             <input id="wsManualZh" class="custom-passage-input zh-font" placeholder="틀린 번체 문장 또는 한자 (예: 書櫃裡的書)" />
             <input id="wsManualKo" class="custom-passage-input" placeholder="한국어 뜻/메모 (예: 책장 안의 책 — 櫃 획수 틀림)" />
             <div class="form-row-2">
@@ -199,7 +221,7 @@ export function renderWorksheetTab(ui, { renderRubyAnnotatedSentence, escapeHtml
               ❌ 이 프린트 오답노트에 추가
             </button>
           </div>
-        </section>
+        </details>
       `;
     }
   }
@@ -235,8 +257,11 @@ export function renderWorksheetTab(ui, { renderRubyAnnotatedSentence, escapeHtml
           과목별 프린트물 사진을 올리면 <strong>자연스러운 한국어 해석 · 어려운 어휘 정리 · 대만 발음 · 정오답 채점</strong>을 해주고, 틀린 문제만 <strong>오답노트</strong>에 자동으로 모아줍니다.
         </p>
 
-        <div style="font-size:12px; font-weight:800; color:var(--text-sub); margin-bottom:6px;">1. 과목 선택</div>
+        <div style="font-size:12px; font-weight:800; color:var(--text-sub); margin-bottom:6px;">1. 과목 (기본: AI가 사진에서 자동 분리)</div>
         <div class="pill-tabs" style="margin-bottom:12px;">
+          <button type="button" class="pill-btn ${(ui.wsDraftSubject || 'auto') === 'auto' ? 'active' : ''}" data-action="ws-draft-subject" data-subject="auto">
+            🤖 자동 분리
+          </button>
           ${WORKSHEET_SUBJECTS.map(
             (s) => `
             <button type="button" class="pill-btn ${ui.wsDraftSubject === s.id ? 'active' : ''}" data-action="ws-draft-subject" data-subject="${s.id}">
@@ -337,7 +362,40 @@ export function renderWorksheetTab(ui, { renderRubyAnnotatedSentence, escapeHtml
 
       ${
         filtered.length
-          ? `
+          ? subjFilter === 'all'
+            ? WORKSHEET_SUBJECTS.map((s) => {
+                const group = filtered.filter((w) => w.subject === s.id);
+                if (!group.length) return '';
+                const groupWrong = group.reduce(
+                  (acc, w) => acc + (w.items || []).filter((it) => it.status === 'wrong').length,
+                  0
+                );
+                return `
+                  <div style="margin:12px 0 6px; display:flex; align-items:center; justify-content:space-between;">
+                    <span style="font-size:14px; font-weight:900; color:var(--text-main);">${s.icon} ${escapeHtml(s.label)} (${group.length}장)</span>
+                    ${groupWrong ? `<span class="badge fix">오답 ${groupWrong}개</span>` : ''}
+                  </div>
+                  <div class="ws-archive-grid">
+                    ${group
+                      .map((ws) => {
+                        const wrongCnt = (ws.items || []).filter((it) => it.status === 'wrong').length;
+                        return `
+                          <button type="button" class="ws-archive-card" data-action="ws-open-detail" data-id="${escapeHtml(ws.id)}">
+                            ${ws.imageDataUrl ? `<img src="${ws.imageDataUrl}" alt="" class="ws-archive-thumb" />` : '<div class="ws-archive-thumb placeholder">📄</div>'}
+                            <div class="ws-archive-info">
+                              <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
+                                <span class="badge primary" style="padding:2px 7px; font-size:10.5px;">${s.icon} ${escapeHtml(ws.subject)}</span>
+                                <span class="badge ${wrongCnt ? 'fix' : 'good'}" style="padding:2px 7px; font-size:10.5px;">${wrongCnt ? `오답 ${wrongCnt}` : `${(ws.items || []).length}문항`}</span>
+                              </div>
+                              <div class="ws-archive-title">${escapeHtml(ws.title)}</div>
+                              <div class="ws-archive-meta">${formatDateShort(ws.createdAt)} ${ws.score ? `· ${escapeHtml(ws.score)}` : ''}</div>
+                            </div>
+                          </button>`;
+                      })
+                      .join('')}
+                  </div>`;
+              }).join('')
+            : `
         <div class="ws-archive-grid">
           ${filtered
             .map((ws) => {
