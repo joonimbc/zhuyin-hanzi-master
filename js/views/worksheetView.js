@@ -1,6 +1,6 @@
 // 📝 프린트물 스캔 · 과목별 로컬 보관함 · 자동 오답노트 뷰 모듈
 import { WORKSHEET_SUBJECTS } from '../services/worksheetStore.js?v=29';
-import { getLocalGeminiKey } from '../services/worksheetAnalyzer.js?v=29';
+import { getLocalGeminiKey } from '../services/worksheetAnalyzer.js?v=32';
 
 function getSubjectMeta(id) {
   return WORKSHEET_SUBJECTS.find((s) => s.id === id) || WORKSHEET_SUBJECTS[0];
@@ -267,6 +267,15 @@ export function renderWorksheetTab(ui, { renderRubyAnnotatedSentence, escapeHtml
               <button type="button" class="chip-action" data-action="ws-clear-draft">✕ 사진 취소</button>
             </div>
             <input id="wsDraftTitle" class="custom-passage-input" style="margin-top:8px;" placeholder="제목 (비워두면 AI가 단원 제목을 자동 입력합니다)" value="${escapeHtml(ui.wsDraftTitle || '')}" />
+
+            <div class="pill-tabs" style="margin:8px 0 0;">
+              <button type="button" class="pill-btn ${(ui.wsModelMode || 'fast') === 'fast' ? 'active' : ''}" data-action="ws-model-mode" data-mode="fast">
+                ⚡ 빠른 분석 (~4초 · 3.1-flash-lite)
+              </button>
+              <button type="button" class="pill-btn ${ui.wsModelMode === 'deep' ? 'active' : ''}" data-action="ws-model-mode" data-mode="deep">
+                🧠 정밀 분석 (4-hydrogen)
+              </button>
+            </div>
 
             <div style="display:grid; grid-template-columns:1.5fr 1fr; gap:8px; margin-top:10px;">
               <button type="button" class="primary-btn" data-action="ws-analyze-and-save" ${ui.wsAnalyzing ? 'disabled' : ''}>

@@ -61,8 +61,8 @@ import {
 import {
   analyzeWorksheetImage,
   setLocalGeminiKey
-} from './services/worksheetAnalyzer.js?v=31';
-import { renderWorksheetTab } from './views/worksheetView.js?v=29';
+} from './services/worksheetAnalyzer.js?v=32';
+import { renderWorksheetTab } from './views/worksheetView.js?v=32';
 
 const STORAGE_STATE_KEY = 'bopomofo_hanzi_app_state_v1';
 
@@ -3950,6 +3950,11 @@ function setupEvents() {
         render();
         break;
       }
+      case 'ws-model-mode': {
+        ui.wsModelMode = btn.dataset.mode === 'deep' ? 'deep' : 'fast';
+        render();
+        break;
+      }
       case 'ws-clear-draft': {
         ui.wsDraftImage = '';
         ui.wsDraftTitle = '';
@@ -4004,7 +4009,8 @@ function setupEvents() {
         try {
           const result = await analyzeWorksheetImage(ui.wsDraftImage, {
             hintSubject: ui.wsDraftSubject,
-            hasServerKey: hasActiveAiKey()
+            hasServerKey: hasActiveAiKey(),
+            mode: ui.wsModelMode || 'fast'
           });
           const saved = await saveWorksheet({
             subject: result.subject || ui.wsDraftSubject || '國語',
@@ -4041,7 +4047,8 @@ function setupEvents() {
         try {
           const result = await analyzeWorksheetImage(target.imageDataUrl, {
             hintSubject: target.subject,
-            hasServerKey: hasActiveAiKey()
+            hasServerKey: hasActiveAiKey(),
+            mode: ui.wsModelMode || 'fast'
           });
           await saveWorksheet({
             ...target,

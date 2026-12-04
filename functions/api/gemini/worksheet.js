@@ -52,14 +52,13 @@ export async function onRequestPost(context) {
     'gemini-3.1-flash-lite',
     'gemini-flash-latest'
   ]);
-  const defaultModel = (context.env && context.env.GEMINI_MODEL) || 'gemini-4-hydrogen';
+  const defaultModel = (context.env && context.env.GEMINI_MODEL) || 'gemini-3.1-flash-lite';
   const primaryModel = allowedModels.has(data?.model) ? data.model : defaultModel;
   const fallbackChain = [
     primaryModel,
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
     'gemini-3.1-flash-lite',
-    'gemini-3.5-flash-lite'
+    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen'
   ].filter((m, idx, arr) => arr.indexOf(m) === idx);
 
   let lastStatus = 502;
@@ -67,12 +66,26 @@ export async function onRequestPost(context) {
 
   for (const model of fallbackChain) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const payload =
+      model === 'gemini-4-hydrogen'
+        ? {
+            ...geminiPayload,
+            generationConfig: {
+              ...(geminiPayload.generationConfig || {}),
+              thinkingConfig: { thinkingLevel: 'LOW' }
+            }
+          }
+        : geminiPayload;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), model === 'gemini-4-hydrogen' ? 25000 : 20000);
     try {
       const upstream = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(geminiPayload)
+        body: JSON.stringify(payload),
+        signal: ctrl.signal
       });
+      clearTimeout(timer);
 
       const respText = await upstream.text();
       lastStatus = upstream.status;
@@ -89,9 +102,10 @@ export async function onRequestPost(context) {
         });
       }
     } catch (err) {
-      lastStatus = 502;
+      clearTimeout(timer);
+      lastStatus = 504;
       lastRespText = JSON.stringify({
-        error: `Gemini API 연결 오류: ${err.message || String(err)}`
+        error: `Gemini API 시간 초과/연결 오류: ${err.message || String(err)}`
       });
     }
   }

@@ -72,13 +72,26 @@ function parseGeminiJsonResponse(rawJson) {
   return JSON.parse(cleaned.slice(start, end + 1));
 }
 
-export async function analyzeWorksheetImage(imageDataUrl, { hintSubject = '', hasServerKey = false } = {}) {
+async function fetchWithTimeout(url, options, timeoutMs = 25000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function analyzeWorksheetImage(
+  imageDataUrl,
+  { hintSubject = '', hasServerKey = false, mode = 'fast' } = {}
+) {
   const commaIdx = imageDataUrl.indexOf(',');
   const base64Data = commaIdx >= 0 ? imageDataUrl.slice(commaIdx + 1) : imageDataUrl;
   const mimeMatch = imageDataUrl.match(/^data:([^;]+);/);
   const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
 
-  const geminiPayload = {
+  const basePayload = {
     contents: [
       {
         role: 'user',
@@ -94,35 +107,70 @@ export async function analyzeWorksheetImage(imageDataUrl, { hintSubject = '', ha
     }
   };
 
+  const models =
+    mode === 'deep'
+      ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']
+      : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+
   const localKey = getLocalGeminiKey();
-  let resp;
+  let resp = null;
   let data = {};
+  let lastErr = null;
 
   if (hasServerKey) {
-    resp = await fetch('/api/gemini/worksheet', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'gemini-4-hydrogen', geminiPayload })
-    });
-    data = await resp.json().catch(() => ({}));
-  } else if (localKey) {
-    const models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
-    for (const model of models) {
-      const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(localKey)}`;
-      resp = await fetch(directUrl, {
+    resp = await fetchWithTimeout(
+      '/api/gemini/worksheet',
+      {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(geminiPayload)
-      });
-      data = await resp.json().catch(() => ({}));
-      if (resp.ok || ![404, 429, 503].includes(resp.status)) break;
+        body: JSON.stringify({ model: models[0], geminiPayload: basePayload })
+      },
+      45000
+    );
+    data = await resp.json().catch(() => ({}));
+  } else if (localKey) {
+    for (const model of models) {
+      const payload =
+        model === 'gemini-4-hydrogen'
+          ? {
+              ...basePayload,
+              generationConfig: {
+                ...basePayload.generationConfig,
+                thinkingConfig: { thinkingLevel: 'LOW' }
+              }
+            }
+          : basePayload;
+      const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(localKey)}`;
+      try {
+        resp = await fetchWithTimeout(
+          directUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          },
+          model === 'gemini-4-hydrogen' ? 28000 : 22000
+        );
+        data = await resp.json().catch(() => ({}));
+        if (resp.ok || ![404, 429, 503].includes(resp.status)) break;
+      } catch (err) {
+        lastErr = err;
+        resp = null;
+      }
     }
   } else {
     throw new Error('NO_API_KEY');
   }
 
-  if (!resp || !resp.ok) {
-    const msg = data?.error?.message || data?.error || `API 오류 (HTTP ${resp?.status || 'ERR'})`;
+  if (!resp) {
+    throw new Error(
+      lastErr?.name === 'AbortError'
+        ? 'AI 응답 시간이 초과되었습니다. 다시 시도해 주세요.'
+        : lastErr?.message || 'AI 서버 연결에 실패했습니다.'
+    );
+  }
+  if (!resp.ok) {
+    const msg = data?.error?.message || data?.error || `API 오류 (HTTP ${resp.status})`;
     throw new Error(msg);
   }
 
