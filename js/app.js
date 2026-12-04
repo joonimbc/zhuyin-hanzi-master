@@ -32,7 +32,7 @@ import {
   analyzePronunciationWithGemini,
   buildSimulatedCoachFeedback,
   evaluateFreeSpeechFeedback
-} from './services/geminiCoach.js?v=30';
+} from './services/geminiCoach.js?v=31';
 import { StrokeTracePad } from './services/strokeTracer.js?v=25';
 import {
   buildDictionaryIndex,
@@ -61,7 +61,7 @@ import {
 import {
   analyzeWorksheetImage,
   setLocalGeminiKey
-} from './services/worksheetAnalyzer.js?v=30';
+} from './services/worksheetAnalyzer.js?v=31';
 import { renderWorksheetTab } from './views/worksheetView.js?v=29';
 
 const STORAGE_STATE_KEY = 'bopomofo_hanzi_app_state_v1';

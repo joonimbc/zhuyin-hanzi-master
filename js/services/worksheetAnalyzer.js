@@ -102,11 +102,11 @@ export async function analyzeWorksheetImage(imageDataUrl, { hintSubject = '', ha
     resp = await fetch('/api/gemini/worksheet', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'gemini-3.1-flash-lite', geminiPayload })
+      body: JSON.stringify({ model: 'gemini-4-hydrogen', geminiPayload })
     });
     data = await resp.json().catch(() => ({}));
   } else if (localKey) {
-    const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'];
+    const models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
     for (const model of models) {
       const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(localKey)}`;
       resp = await fetch(directUrl, {

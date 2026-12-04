@@ -42,21 +42,24 @@ export async function onRequestPost(context) {
   }
 
   const allowedModels = new Set([
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-4-argon',
+    'gemini-3.8-flash',
     'gemini-3.5-flash',
     'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
-    'gemini-flash-latest',
-    'gemini-2.5-flash',
-    'gemini-2.5-pro'
+    'gemini-flash-latest'
   ]);
-  const defaultModel = (context.env && context.env.GEMINI_MODEL) || 'gemini-3.1-flash-lite';
+  const defaultModel = (context.env && context.env.GEMINI_MODEL) || 'gemini-4-hydrogen';
   const primaryModel = allowedModels.has(data?.model) ? data.model : defaultModel;
   const fallbackChain = [
     primaryModel,
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
     'gemini-3.1-flash-lite',
-    'gemini-3.5-flash-lite',
-    'gemini-3.5-flash',
-    'gemini-flash-latest'
+    'gemini-3.5-flash-lite'
   ].filter((m, idx, arr) => arr.indexOf(m) === idx);
 
   let lastStatus = 502;
