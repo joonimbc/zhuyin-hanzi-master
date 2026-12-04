@@ -22,9 +22,10 @@ import {
   cycleSpeechSpeed,
   registerChunkAudioMap,
   registerExtraAudioMap,
+  setServerTtsAvailable,
   VoiceRecorder,
   FreeMandarinSpeechListener
-} from './services/audioService.js?v=23';
+} from './services/audioService.js?v=29';
 import {
   checkServerGeminiStatus,
   hasActiveAiKey,
@@ -49,6 +50,19 @@ import { CHUNK_CATEGORIES, TAIWAN_CHUNKS } from './data/chunkData.js';
 import { TEXTBOOK_PUBLISHERS, TEXTBOOK_LESSONS } from './data/textbookData.js?v=19';
 import { getOrBuildLessonPassage } from './data/textbookPassages.js?v=19';
 import { TEXTBOOK_AUDIO_MAP } from './data/textbookAudioMap.js?v=21';
+import {
+  listWorksheets,
+  saveWorksheet,
+  deleteWorksheet,
+  updateWorksheetItem,
+  appendWorksheetItem,
+  processImageToDataUrl
+} from './services/worksheetStore.js?v=29';
+import {
+  analyzeWorksheetImage,
+  setLocalGeminiKey
+} from './services/worksheetAnalyzer.js?v=29';
+import { renderWorksheetTab } from './views/worksheetView.js?v=29';
 
 const STORAGE_STATE_KEY = 'bopomofo_hanzi_app_state_v1';
 
@@ -161,6 +175,17 @@ const ui = {
   // 🎧 실전회화(청크) 섀도잉 & 발음 코치 탭
   coachCategory: 'chunk', // 'chunk' (실전 문장 100) | 'zhuyin' | 'hanzi'
   coachIndex: 0,
+
+  // 📝 과목별 프린트물 스캔 & 오답노트 탭 (100% 로컬 IndexedDB)
+  worksheets: [],
+  wsSubTab: 'scan', // 'scan' | 'archive' | 'mistakes'
+  wsActiveId: null,
+  wsDraftSubject: '國語',
+  wsDraftImage: '',
+  wsDraftTitle: '',
+  wsAnalyzing: false,
+  wsSubjectFilter: 'all',
+  wsMistakeOnlyUnreviewed: true,
   chunkCatFilter: 'all',
   chunkGoalOnly: false,
   chunkShuffled: false,
@@ -3373,6 +3398,13 @@ function render() {
   if (ui.activeTab === 'dashboard') main.innerHTML = renderDashboard();
   else if (ui.activeTab === 'zhuyin') main.innerHTML = renderZhuyinTab();
   else if (ui.activeTab === 'hanzi') main.innerHTML = renderHanziTab();
+  else if (ui.activeTab === 'worksheets') {
+    main.innerHTML = renderWorksheetTab(ui, {
+      renderRubyAnnotatedSentence,
+      escapeHtml,
+      hasServerKey: hasActiveAiKey()
+    });
+  }
   else if (ui.activeTab === 'dict') main.innerHTML = renderDictTab();
   else if (ui.activeTab === 'coach') main.innerHTML = renderCoachTab();
 
@@ -3618,7 +3650,7 @@ function setupEvents() {
     showToast('🎉 주음·한자 마스터 앱이 설치되었습니다!');
   });
 
-  document.body.addEventListener('click', (e) => {
+  document.body.addEventListener('click', async (e) => {
     const closeBtn = e.target.closest('[data-close]');
     if (closeBtn) {
       document.getElementById(closeBtn.dataset.close)?.classList.add('hidden');
@@ -3667,7 +3699,7 @@ function setupEvents() {
     render();
   });
 
-  document.body.addEventListener('click', (e) => {
+  document.body.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const action = btn.dataset.action;
@@ -3906,6 +3938,236 @@ function setupEvents() {
         if (box) box.innerHTML = renderDictResultsHtml(ui.dictQuery);
         break;
       }
+      // === 📝 과목별 프린트물 스캔(로컬 IndexedDB) & 오답노트 액션 ===
+      case 'ws-subtab': {
+        ui.wsActiveId = null;
+        ui.wsSubTab = btn.dataset.tab || 'scan';
+        render();
+        break;
+      }
+      case 'ws-draft-subject': {
+        ui.wsDraftSubject = btn.dataset.subject || '國語';
+        render();
+        break;
+      }
+      case 'ws-clear-draft': {
+        ui.wsDraftImage = '';
+        ui.wsDraftTitle = '';
+        render();
+        break;
+      }
+      case 'ws-rotate-draft': {
+        if (!ui.wsDraftImage) break;
+        const titleEl = document.getElementById('wsDraftTitle');
+        if (titleEl) ui.wsDraftTitle = titleEl.value;
+        processImageToDataUrl(ui.wsDraftImage, { rotateDeg: 90 }).then((rotated) => {
+          ui.wsDraftImage = rotated;
+          render();
+        });
+        break;
+      }
+      case 'ws-save-local-key': {
+        const inp = document.getElementById('wsLocalGeminiKeyInput');
+        const val = String(inp?.value || '').trim();
+        if (!val) {
+          showToast('🔑 Gemini API 키를 입력해 주세요.');
+          break;
+        }
+        setLocalGeminiKey(val);
+        showToast('✅ Gemini API 키가 이 기기에 저장되었습니다! 이제 AI 해석·채점을 누르세요.');
+        render();
+        break;
+      }
+      case 'ws-save-local-only': {
+        if (!ui.wsDraftImage) break;
+        const titleVal = String(document.getElementById('wsDraftTitle')?.value || '').trim();
+        const saved = await saveWorksheet({
+          subject: ui.wsDraftSubject || '國語',
+          title: titleVal || `${ui.wsDraftSubject || '國語'} 프린트 (${new Date().toLocaleDateString('ko-KR')})`,
+          imageDataUrl: ui.wsDraftImage,
+          items: []
+        });
+        ui.worksheets = await listWorksheets();
+        ui.wsDraftImage = '';
+        ui.wsDraftTitle = '';
+        ui.wsActiveId = saved.id;
+        showToast('💾 사진이 내 기기(로컬 IndexedDB)에만 안전하게 저장되었습니다.');
+        render();
+        break;
+      }
+      case 'ws-analyze-and-save': {
+        if (!ui.wsDraftImage || ui.wsAnalyzing) break;
+        const titleVal = String(document.getElementById('wsDraftTitle')?.value || '').trim();
+        ui.wsDraftTitle = titleVal;
+        ui.wsAnalyzing = true;
+        render();
+        try {
+          const result = await analyzeWorksheetImage(ui.wsDraftImage, {
+            hintSubject: ui.wsDraftSubject,
+            hasServerKey: hasActiveAiKey()
+          });
+          const saved = await saveWorksheet({
+            subject: result.subject || ui.wsDraftSubject || '國語',
+            title: titleVal || result.title || `${ui.wsDraftSubject} 프린트`,
+            score: result.score || '',
+            summaryKo: result.summaryKo || '',
+            imageDataUrl: ui.wsDraftImage,
+            items: result.items || []
+          });
+          ui.worksheets = await listWorksheets();
+          ui.wsDraftImage = '';
+          ui.wsDraftTitle = '';
+          ui.wsActiveId = saved.id;
+          const wrongCnt = (saved.items || []).filter((it) => it.status === 'wrong').length;
+          showToast(`✨ 분석 완료! ${saved.items.length}문항 정리 (오답 ${wrongCnt}개 자동 수집)`);
+        } catch (err) {
+          if (err.message === 'NO_API_KEY') {
+            showToast('🔑 아래 칸에 Gemini API 키를 입력하거나 "사진만 저장"을 사용해 주세요.');
+          } else {
+            showToast(`⚠️ 분석 오류: ${err.message}`);
+          }
+        } finally {
+          ui.wsAnalyzing = false;
+          render();
+        }
+        break;
+      }
+      case 'ws-reanalyze': {
+        const targetId = btn.dataset.id;
+        const target = (ui.worksheets || []).find((w) => w.id === targetId);
+        if (!target || !target.imageDataUrl || ui.wsAnalyzing) break;
+        ui.wsAnalyzing = true;
+        render();
+        try {
+          const result = await analyzeWorksheetImage(target.imageDataUrl, {
+            hintSubject: target.subject,
+            hasServerKey: hasActiveAiKey()
+          });
+          await saveWorksheet({
+            ...target,
+            subject: result.subject || target.subject,
+            title: result.title || target.title,
+            score: result.score || target.score,
+            summaryKo: result.summaryKo || target.summaryKo,
+            items: result.items || target.items
+          });
+          ui.worksheets = await listWorksheets();
+          showToast('✨ AI 재분석이 완료되었습니다!');
+        } catch (err) {
+          showToast(err.message === 'NO_API_KEY' ? '🔑 Gemini API 키를 먼저 설정해 주세요.' : `⚠️ ${err.message}`);
+        } finally {
+          ui.wsAnalyzing = false;
+          render();
+        }
+        break;
+      }
+      case 'ws-open-detail': {
+        ui.wsActiveId = btn.dataset.id || null;
+        render();
+        document.getElementById('mainContent').scrollTop = 0;
+        break;
+      }
+      case 'ws-close-detail': {
+        ui.wsActiveId = null;
+        render();
+        break;
+      }
+      case 'ws-delete': {
+        const delId = btn.dataset.id;
+        if (!delId || !confirm('이 프린트물 사진과 오답 기록을 이 기기에서 삭제할까요?')) break;
+        await deleteWorksheet(delId);
+        ui.worksheets = await listWorksheets();
+        ui.wsActiveId = null;
+        showToast('🗑️ 프린트물을 삭제했습니다.');
+        render();
+        break;
+      }
+      case 'ws-filter-subject': {
+        ui.wsSubjectFilter = btn.dataset.subject || 'all';
+        render();
+        break;
+      }
+      case 'ws-toggle-unreviewed': {
+        ui.wsMistakeOnlyUnreviewed = ui.wsMistakeOnlyUnreviewed === false;
+        render();
+        break;
+      }
+      case 'ws-cycle-status': {
+        const wsId = btn.dataset.ws;
+        const idx = Number(btn.dataset.idx);
+        const ws = (ui.worksheets || []).find((w) => w.id === wsId);
+        const cur = ws?.items?.[idx]?.status || 'correct';
+        const order = ['correct', 'wrong', 'unanswered'];
+        const next = order[(order.indexOf(cur) + 1) % order.length];
+        await updateWorksheetItem(wsId, idx, { status: next });
+        ui.worksheets = await listWorksheets();
+        render();
+        break;
+      }
+      case 'ws-toggle-mastered': {
+        const wsId = btn.dataset.ws;
+        const idx = Number(btn.dataset.idx);
+        const ws = (ui.worksheets || []).find((w) => w.id === wsId);
+        const cur = Boolean(ws?.items?.[idx]?.mastered);
+        await updateWorksheetItem(wsId, idx, { mastered: !cur });
+        ui.worksheets = await listWorksheets();
+        showToast(!cur ? '✅ 오답 복습 완료로 체크했습니다!' : '복습 체크를 해제했습니다.');
+        render();
+        break;
+      }
+      case 'ws-add-manual-item': {
+        const wsId = btn.dataset.id;
+        const zh = String(document.getElementById('wsManualZh')?.value || '').trim();
+        const ko = String(document.getElementById('wsManualKo')?.value || '').trim();
+        const mine = String(document.getElementById('wsManualMine')?.value || '').trim();
+        const right = String(document.getElementById('wsManualRight')?.value || '').trim();
+        if (!zh && !ko) {
+          showToast('번체 문장이나 메모를 입력해 주세요.');
+          break;
+        }
+        await appendWorksheetItem(wsId, {
+          no: '직접 메모',
+          zh,
+          ko,
+          vocab: [],
+          studentAnswer: mine,
+          correctAnswer: right,
+          status: 'wrong',
+          explanation: '',
+          mastered: false
+        });
+        ui.worksheets = await listWorksheets();
+        showToast('❌ 오답노트에 추가되었습니다!');
+        render();
+        break;
+      }
+      case 'ws-speak': {
+        const txt = btn.dataset.text;
+        if (txt) speakMandarin(txt, { rate: 0.84 });
+        break;
+      }
+      case 'ws-speak-slow': {
+        const txt = btn.dataset.text;
+        if (txt) speakMandarin(txt, { rate: 0.62 });
+        break;
+      }
+      case 'ws-zoom-photo': {
+        const target = (ui.worksheets || []).find((w) => w.id === btn.dataset.id);
+        const modal = document.getElementById('etymologyModal');
+        const body = document.getElementById('etymologyModalBody');
+        if (target && target.imageDataUrl && modal && body) {
+          body.innerHTML = `
+            <div class="sheet-header">
+              <h3>🖼️ ${escapeHtml(target.title)}</h3>
+              <button class="close-btn" data-close="etymologyModal" type="button">✕</button>
+            </div>
+            <img src="${target.imageDataUrl}" alt="" style="width:100%; border-radius:12px; display:block;" />
+          `;
+          modal.classList.remove('hidden');
+        }
+        break;
+      }
+
       case 'open-textbook': {
         ui.activeTab = 'hanzi';
         ui.hanziMode = 'textbook';
@@ -4797,12 +5059,36 @@ async function init() {
     showToast(msgMap[next.speed] || msgMap.normal);
   });
 
+  // 프린트물 카메라/사진첩 파일 선택 이벤트 (로컬 압축 후 미리보기)
+  document.body.addEventListener('change', async (e) => {
+    const inp = e.target;
+    if (!inp || (inp.id !== 'wsCameraInput' && inp.id !== 'wsGalleryInput')) return;
+    const file = inp.files && inp.files[0];
+    if (!file) return;
+    try {
+      showToast('📷 사진을 불러오는 중...');
+      const dataUrl = await processImageToDataUrl(file, { rotateDeg: 0, maxSide: 1600, quality: 0.82 });
+      ui.wsDraftImage = dataUrl;
+      render();
+    } catch (err) {
+      showToast(`⚠️ 사진 불러오기 실패: ${err.message}`);
+    }
+  });
+
   setupEvents();
   syncAudioHeaderButtons();
   syncInstallHeaderButton();
+  ui.worksheets = await listWorksheets();
   render();
   setTimeout(() => renderInstallBannerIfNeeded(), 900);
   await checkServerGeminiStatus();
+  try {
+    const stRes = await fetch('/api/status', { cache: 'no-store' });
+    if (stRes.ok) {
+      const stData = await stRes.json();
+      setServerTtsAvailable(Boolean(stData?.hasTtsApiKey));
+    }
+  } catch {}
   updateHeaderSummary();
 
   if ('serviceWorker' in navigator) {

@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
-  <link rel="stylesheet" href="./css/styles.css?v=26" />
+  <link rel="stylesheet" href="./css/styles.css?v=29" />
 </head>
 <body>
   <div class="app-shell">
@@ -43,11 +43,11 @@
     <!-- 메인 뷰 영역 -->
     <main id="mainContent" class="main-content" tabindex="-1"></main>
 
-    <!-- 하단 모바일 탭 내비게이션 (5탭) -->
+    <!-- 하단 모바일 / 아이패드 사이드바 내비게이션 (6탭) -->
     <nav class="bottom-nav" aria-label="주요 메뉴">
       <button class="nav-tab active" data-tab="dashboard" type="button">
         <span class="nav-icon">📊</span>
-        <span class="nav-label">숫자·목표</span>
+        <span class="nav-label">목표</span>
       </button>
       <button class="nav-tab" data-tab="zhuyin" type="button">
         <span class="nav-icon zh-font">ㄅㄆ</span>
@@ -57,13 +57,17 @@
         <span class="nav-icon zh-font">漢字</span>
         <span class="nav-label">초등한자</span>
       </button>
+      <button class="nav-tab" data-tab="worksheets" type="button">
+        <span class="nav-icon">📝</span>
+        <span class="nav-label">프린트</span>
+      </button>
       <button class="nav-tab" data-tab="dict" type="button">
         <span class="nav-icon">🔍</span>
-        <span class="nav-label">옥편·검색</span>
+        <span class="nav-label">옥편</span>
       </button>
       <button class="nav-tab" data-tab="coach" type="button">
         <span class="nav-icon">🎧</span>
-        <span class="nav-label">실전·발음</span>
+        <span class="nav-label">발음</span>
       </button>
     </nav>
 
@@ -154,7 +158,7 @@
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </div>
 
-  <script src="./vendor/hanzilookup.min.js?v=28"></script>
-  <script type="module" src="./js/app.js?v=28"></script>
+  <script src="./vendor/hanzilookup.min.js?v=29"></script>
+  <script type="module" src="./js/app.js?v=29"></script>
 </body>
 </html>

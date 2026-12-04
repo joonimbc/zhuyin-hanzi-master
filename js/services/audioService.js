@@ -55,6 +55,42 @@ const SPEED_RATE_MAP = {
 const chunkAudioIdMap = new Map();
 const extraAudioIdMap = new Map();
 const missingAudioUrls = new Set();
+const dynamicTtsBlobCache = new Map();
+let serverTtsAvailable = false;
+
+export function setServerTtsAvailable(flag) {
+  serverTtsAvailable = Boolean(flag);
+}
+
+async function fetchDynamicServerTtsUrl(text) {
+  if (!serverTtsAvailable) return null;
+  const clean = String(text || '').trim();
+  if (!clean || clean.length > 300) return null;
+  const g = audioPrefs.gender === 'male' ? 'm' : 'f';
+  const cacheKey = `${g}:${clean}`;
+  if (dynamicTtsBlobCache.has(cacheKey)) {
+    return dynamicTtsBlobCache.get(cacheKey);
+  }
+  try {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: clean,
+        gender: audioPrefs.gender === 'male' ? 'male' : 'female',
+        rate: 0.84
+      })
+    });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size < 300) return null;
+    const url = URL.createObjectURL(blob);
+    dynamicTtsBlobCache.set(cacheKey, url);
+    return url;
+  } catch {
+    return null;
+  }
+}
 
 function loadAudioPrefs() {
   try {
@@ -280,6 +316,24 @@ export function speakMandarin(text, { rate = 0.85, isIsolatedSymbol = false } = 
     return { ok: true, source: 'ai-mp3' };
   }
 
+  if (serverTtsAvailable && !isIsolatedSymbol) {
+    const mySess = pingPongSessionId;
+    const playbackRate = computeAudioPlaybackRate(rate);
+    fetchDynamicServerTtsUrl(text).then((blobUrl) => {
+      if (mySess !== pingPongSessionId) return;
+      if (blobUrl) {
+        playStaticAudioClip(blobUrl, playbackRate).then((played) => {
+          if (!played && mySess === pingPongSessionId) {
+            speakWithWebSpeech(text, { rate, isIsolatedSymbol });
+          }
+        });
+      } else {
+        speakWithWebSpeech(text, { rate, isIsolatedSymbol });
+      }
+    });
+    return { ok: true, source: 'server-tts' };
+  }
+
   return speakWithWebSpeech(text, { rate, isIsolatedSymbol });
 }
 
@@ -289,6 +343,15 @@ export async function speakMandarinAsync(text, { rate = 0.85, isIsolatedSymbol =
     const playbackRate = computeAudioPlaybackRate(rate);
     const played = await playStaticAudioClip(staticUrl, playbackRate);
     if (played) return { ok: true, source: 'ai-mp3' };
+  }
+
+  if (serverTtsAvailable && !isIsolatedSymbol) {
+    const blobUrl = await fetchDynamicServerTtsUrl(text);
+    if (blobUrl) {
+      const playbackRate = computeAudioPlaybackRate(rate);
+      const played = await playStaticAudioClip(blobUrl, playbackRate);
+      if (played) return { ok: true, source: 'server-tts' };
+    }
   }
 
   return new Promise((resolve) => {
