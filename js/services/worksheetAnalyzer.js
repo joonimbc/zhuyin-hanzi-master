@@ -33,7 +33,9 @@ function buildWorksheetPrompt(hintSubject = '') {
 4. 모든 문제 문장은 한국인 초등학생과 학부모가 이해하기 쉽게 **자연스러운 한국어**로 번역하세요.
 5. 각 문제에 나오는 어려운 대만 번체 핵심 어휘(예: 書櫃=책장, 蠟筆=크레파스, 封面=표지, 塗鴉=낙서, 連起來=선으로 잇다)는 \`vocab\` 배열에 대만 표준 주음부호와 자연스러운 한국어 뜻으로 정리하세요.
 6. **과목 자동 판별**: 프린트물 제목과 문제 내용을 보고 \`subject\`를 반드시 \`"國語"\` | \`"數學"\` | \`"生活"\` | \`"自然社會"\` | \`"其他"\` 중 가장 정확한 1개로 분류하세요. (예: 生字·注音·造詞·國語→\`"國語"\`, 形狀·圖形·計算·數學→\`"數學"\`, 圖書館·課本封面·生活→\`"生活"\`). 사용자 힌트: "${hintSubject && hintSubject !== 'auto' ? hintSubject : '자동 감지'}"
-7. **문항 위치 캡처용 좌표 (\`bbox\`)**: 각 문제가 사진 속에서 차지하는 영역(문제 글자 + 그림 + 아이의 연필 답안 + 빨간펜 표시 전체 포함)을 0~1000 정수 정규화 좌표 \`[ymin, xmin, ymax, xmax]\`로 반드시 함께 반환하세요.
+7. **문항 위치 캡처용 좌표 (\`groupBbox\` + \`bbox\`)**:
+   - \`groupBbox\`: 큰 문제 전체 영역(예: \`四、在圖書館...\`, \`五、看圖回答問題\`의 큰 지시문 + 공통 그림/표 + 하위 소문제 전체)의 0~1000 정규화 좌표 \`[ymin, xmin, ymax, xmax]\`. 단독 문제라면 \`bbox\`와 동일하게 작성.
+   - \`bbox\`: 그 안에서 현재 항목(특정 소문제 ①, (2), 8번 등 + 아이 연필 답안 + 빨간펜 표시)만 정확히 감싸는 0~1000 정규화 좌표 \`[ymin, xmin, ymax, xmax]\`.
 
 [반환 JSON 스키마]
 {
@@ -43,8 +45,9 @@ function buildWorksheetPrompt(hintSubject = '') {
   "summaryKo": "이 프린트물 전체 내용 1~2줄 자연스러운 한국어 요약",
   "items": [
     {
-      "no": "문제 번호 또는 생자 번호 (예: 一-1, 3번, #8 要)",
-      "bbox": [120, 40, 260, 490],
+      "no": "문제 번호 또는 생자 번호 (예: 一-1, 四-①, #8 要)",
+      "groupBbox": [100, 30, 480, 500],
+      "bbox": [210, 40, 330, 260],
       "zh": "문제 원문 또는 생자/어휘 (정확한 대만 번체)",
       "ko": "자연스러운 한국어 해석",
       "vocab": [
@@ -186,6 +189,10 @@ export async function analyzeWorksheetImage(
     items: Array.isArray(parsed.items)
       ? parsed.items.map((it, idx) => ({
           no: String(it.no || `${idx + 1}번`),
+          groupBbox:
+            Array.isArray(it.groupBbox) && it.groupBbox.length === 4
+              ? it.groupBbox.map((n) => Math.round(Number(n)))
+              : null,
           bbox: Array.isArray(it.bbox) && it.bbox.length === 4 ? it.bbox.map((n) => Math.round(Number(n))) : null,
           zh: String(it.zh || ''),
           ko: String(it.ko || ''),

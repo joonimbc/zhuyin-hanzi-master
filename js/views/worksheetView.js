@@ -1,6 +1,6 @@
 // 📝 프린트물 스캔 · 과목별 로컬 보관함 · 자동 오답노트 뷰 모듈
-import { WORKSHEET_SUBJECTS } from '../services/worksheetStore.js?v=33';
-import { getLocalGeminiKey } from '../services/worksheetAnalyzer.js?v=33';
+import { WORKSHEET_SUBJECTS } from '../services/worksheetStore.js?v=34';
+import { getLocalGeminiKey } from '../services/worksheetAnalyzer.js?v=34';
 
 function getSubjectMeta(id) {
   return WORKSHEET_SUBJECTS.find((s) => s.id === id) || WORKSHEET_SUBJECTS[0];
@@ -66,9 +66,9 @@ function renderWorksheetItemCard(wsId, item, idx, { renderRubyAnnotatedSentence,
 
       ${
         item.cropDataUrl
-          ? `<div class="ws-crop-wrap" data-action="ws-zoom-crop" data-ws="${escapeHtml(wsId)}" data-idx="${idx}" title="터치하면 크게 확대됩니다">
-               <img src="${item.cropDataUrl}" alt="실제 문제 캡처" class="ws-crop-img" />
-               <span class="ws-crop-zoom-badge">🔍 확대</span>
+          ? `<div class="ws-crop-wrap" data-action="ws-zoom-crop" data-ws="${escapeHtml(wsId)}" data-idx="${idx}" data-view="${item.hasSubFocus ? 'focus' : 'group'}" title="터치하면 소문제가 크게 확대됩니다">
+               <img src="${item.cropDataUrl}" alt="전체 문제 캡처" class="ws-crop-img" />
+               <span class="ws-crop-zoom-badge">${item.hasSubFocus ? '🔎 터치 시 소문제 줌인' : '🔍 터치하여 확대'}</span>
              </div>`
           : ''
       }

@@ -58,12 +58,12 @@ import {
   appendWorksheetItem,
   processImageToDataUrl,
   cropWorksheetRegions
-} from './services/worksheetStore.js?v=33';
+} from './services/worksheetStore.js?v=34';
 import {
   analyzeWorksheetImage,
   setLocalGeminiKey
-} from './services/worksheetAnalyzer.js?v=33';
-import { renderWorksheetTab } from './views/worksheetView.js?v=33';
+} from './services/worksheetAnalyzer.js?v=34';
+import { renderWorksheetTab } from './views/worksheetView.js?v=34';
 
 const STORAGE_STATE_KEY = 'bopomofo_hanzi_app_state_v1';
 
@@ -4163,30 +4163,51 @@ function setupEvents() {
       }
       case 'ws-zoom-photo':
       case 'ws-zoom-crop': {
-        let imgSrc = '';
+        let focusSrc = '';
+        let groupSrc = '';
+        let fullSrc = '';
+        let initialMode = 'full';
         let modalTitle = '프린트물 확대 보기';
         if (action === 'ws-zoom-crop') {
           const ws = (ui.worksheets || []).find((w) => w.id === btn.dataset.ws);
           const it = ws?.items?.[Number(btn.dataset.idx)];
-          imgSrc = it?.cropDataUrl || ws?.imageDataUrl || '';
+          focusSrc = it?.focusCropDataUrl || it?.cropDataUrl || ws?.imageDataUrl || '';
+          groupSrc = it?.cropDataUrl || ws?.imageDataUrl || '';
+          fullSrc = ws?.imageDataUrl || '';
+          initialMode = btn.dataset.view === 'focus' && it?.hasSubFocus ? 'focus' : 'group';
           modalTitle = `${ws?.title || '프린트'} · ${it?.no || ''}`;
         } else {
           const target = (ui.worksheets || []).find((w) => w.id === btn.dataset.id);
-          imgSrc = target?.imageDataUrl || '';
+          fullSrc = target?.imageDataUrl || '';
+          groupSrc = fullSrc;
+          focusSrc = fullSrc;
+          initialMode = 'full';
           modalTitle = target?.title || '프린트물 확대 보기';
         }
+        const imgSrc = initialMode === 'focus' ? focusSrc : initialMode === 'group' ? groupSrc : fullSrc;
         const modal = document.getElementById('etymologyModal');
         const body = document.getElementById('etymologyModalBody');
         if (imgSrc && modal && body) {
-          const defaultZoom = window.innerWidth < 700 ? 180 : 120;
+          ui.wsZoomSources = { focus: focusSrc, group: groupSrc, full: fullSrc };
+          const defaultZoom = initialMode === 'focus' ? 140 : window.innerWidth < 700 ? 180 : 120;
+          const showModeTabs = action === 'ws-zoom-crop' && focusSrc !== fullSrc;
           body.innerHTML = `
             <div class="sheet-header" style="margin-bottom:8px;">
               <h3 style="font-size:15px;">🔍 ${escapeHtml(modalTitle)}</h3>
               <button class="close-btn" data-close="etymologyModal" type="button">✕</button>
             </div>
+            ${
+              showModeTabs
+                ? `<div class="ws-zoom-controls" style="margin-bottom:6px;">
+                     <button type="button" class="pill-btn ${initialMode === 'focus' ? 'active' : ''}" data-action="ws-zoom-src" data-mode="focus">🔎 이 소문제만</button>
+                     <button type="button" class="pill-btn ${initialMode === 'group' ? 'active' : ''}" data-action="ws-zoom-src" data-mode="group">📄 큰 문제 전체</button>
+                     <button type="button" class="pill-btn ${initialMode === 'full' ? 'active' : ''}" data-action="ws-zoom-src" data-mode="full">📃 프린트 원본</button>
+                   </div>`
+                : ''
+            }
             <div class="ws-zoom-controls">
               <button type="button" class="pill-btn ${defaultZoom === 100 ? 'active' : ''}" data-action="ws-zoom-scale" data-scale="100">1x</button>
-              <button type="button" class="pill-btn ${defaultZoom === 120 ? 'active' : ''}" data-action="ws-zoom-scale" data-scale="120">1.2x</button>
+              <button type="button" class="pill-btn ${defaultZoom === 140 ? 'active' : ''}" data-action="ws-zoom-scale" data-scale="140">1.4x</button>
               <button type="button" class="pill-btn ${defaultZoom === 180 ? 'active' : ''}" data-action="ws-zoom-scale" data-scale="180">1.8x</button>
               <button type="button" class="pill-btn" data-action="ws-zoom-scale" data-scale="260">2.6x</button>
               <button type="button" class="pill-btn" data-action="ws-zoom-scale" data-scale="350">3.5x</button>
@@ -4199,6 +4220,16 @@ function setupEvents() {
             </div>
           `;
           modal.classList.remove('hidden');
+        }
+        break;
+      }
+      case 'ws-zoom-src': {
+        const mode = btn.dataset.mode || 'group';
+        const src = ui.wsZoomSources?.[mode];
+        const img = document.getElementById('wsZoomTargetImg');
+        if (img && src) {
+          img.src = src;
+          btn.parentElement?.querySelectorAll('.pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
         }
         break;
       }

@@ -146,9 +146,66 @@ export function processImageToDataUrl(fileOrDataUrl, { rotateDeg = 0, maxSide = 
   });
 }
 
-// 각 문항의 bbox([ymin, xmin, ymax, xmax], 0~1000 정규화 좌표)를 브라우저 로컬 Canvas로 잘라
-// 실제 문제·손글씨·빨간펜 캡처를 각 문항 카드와 오답노트에 함께 표시할 수 있게 생성합니다.
+// 각 문항의 groupBbox(큰 문제 전체)와 bbox(소문제 위치)를 브라우저 로컬 Canvas로 잘라
+// 1) cropDataUrl: 큰 문제 전체가 보이면서 해당 소문제 영역이 하이라이트된 캡처
+// 2) focusCropDataUrl: 해당 소문제만 크게 확대한 집중 캡처
+// 두 가지를 모두 생성해 로컬 IndexedDB에 저장합니다.
 export function cropWorksheetRegions(imageDataUrl, items = []) {
+  const validBox = (raw) => {
+    if (!Array.isArray(raw) || raw.length !== 4) return null;
+    const nums = raw.map(Number);
+    if (nums.some((n) => !Number.isFinite(n))) return null;
+    const [ymin, xmin, ymax, xmax] = nums;
+    if (ymax <= ymin || xmax <= xmin) return null;
+    return [
+      Math.max(0, Math.min(1000, ymin)),
+      Math.max(0, Math.min(1000, xmin)),
+      Math.max(0, Math.min(1000, ymax)),
+      Math.max(0, Math.min(1000, xmax))
+    ];
+  };
+
+  const renderCrop = (img, W, H, box, { pad = 22, maxW = 920, highlightBox = null, isWrong = false } = {}) => {
+    const ymin = Math.max(0, box[0] - pad);
+    const xmin = Math.max(0, box[1] - pad);
+    const ymax = Math.min(1000, box[2] + pad);
+    const xmax = Math.min(1000, box[3] + pad);
+
+    const sx = Math.round((xmin / 1000) * W);
+    const sy = Math.round((ymin / 1000) * H);
+    const sw = Math.max(24, Math.round(((xmax - xmin) / 1000) * W));
+    const sh = Math.max(24, Math.round(((ymax - ymin) / 1000) * H));
+
+    const scale = Math.min(1, maxW / sw);
+    const cw = Math.max(24, Math.round(sw * scale));
+    const ch = Math.max(24, Math.round(sh * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+
+    if (highlightBox) {
+      const hx1 = ((Math.max(xmin, highlightBox[1] - 6) - xmin) / (xmax - xmin)) * cw;
+      const hy1 = ((Math.max(ymin, highlightBox[0] - 6) - ymin) / (ymax - ymin)) * ch;
+      const hx2 = ((Math.min(xmax, highlightBox[3] + 6) - xmin) / (xmax - xmin)) * cw;
+      const hy2 = ((Math.min(ymax, highlightBox[2] + 6) - ymin) / (ymax - ymin)) * ch;
+      if (hx2 > hx1 + 6 && hy2 > hy1 + 6) {
+        ctx.save();
+        ctx.fillStyle = isWrong ? 'rgba(239, 68, 68, 0.12)' : 'rgba(79, 70, 229, 0.11)';
+        ctx.strokeStyle = isWrong ? '#dc2626' : '#4f46e5';
+        ctx.lineWidth = Math.max(2.5, Math.round(cw * 0.004));
+        ctx.fillRect(hx1, hy1, hx2 - hx1, hy2 - hy1);
+        ctx.strokeRect(hx1, hy1, hx2 - hx1, hy2 - hy1);
+        ctx.restore();
+      }
+    }
+    return canvas.toDataURL('image/jpeg', 0.82);
+  };
+
   return new Promise((resolve) => {
     if (!imageDataUrl || !Array.isArray(items) || !items.length) {
       resolve(items);
@@ -160,34 +217,28 @@ export function cropWorksheetRegions(imageDataUrl, items = []) {
         const W = img.naturalWidth || img.width;
         const H = img.naturalHeight || img.height;
         const out = items.map((it) => {
-          const b = Array.isArray(it.bbox) && it.bbox.length === 4 ? it.bbox.map(Number) : null;
-          if (!b || b.some((n) => !Number.isFinite(n))) return it;
-          let [ymin, xmin, ymax, xmax] = b;
-          if (ymax <= ymin || xmax <= xmin) return it;
-          // 여유 패딩 22/1000 추가 (손글씨·빨간펜이 잘리지 않도록)
-          ymin = Math.max(0, ymin - 22);
-          xmin = Math.max(0, xmin - 22);
-          ymax = Math.min(1000, ymax + 22);
-          xmax = Math.min(1000, xmax + 22);
+          const subBox = validBox(it.bbox);
+          const grpBox = validBox(it.groupBbox);
+          const mainBox = grpBox || subBox;
+          if (!mainBox) return it;
 
-          const sx = Math.round((xmin / 1000) * W);
-          const sy = Math.round((ymin / 1000) * H);
-          const sw = Math.max(24, Math.round(((xmax - xmin) / 1000) * W));
-          const sh = Math.max(24, Math.round(((ymax - ymin) / 1000) * H));
+          // groupBbox가 subBox보다 확실히 큰 복합 문제인지 판별
+          const isSubInsideGroup =
+            Boolean(grpBox && subBox) &&
+            (grpBox[2] - grpBox[0]) * (grpBox[3] - grpBox[1]) >
+              (subBox[2] - subBox[0]) * (subBox[3] - subBox[1]) * 1.25;
 
-          const maxCropW = 860;
-          const scale = Math.min(1, maxCropW / sw);
-          const cw = Math.max(24, Math.round(sw * scale));
-          const ch = Math.max(24, Math.round(sh * scale));
+          const cropDataUrl = renderCrop(img, W, H, mainBox, {
+            pad: 24,
+            maxW: 960,
+            highlightBox: isSubInsideGroup ? subBox : null,
+            isWrong: it.status === 'wrong'
+          });
+          const focusCropDataUrl = isSubInsideGroup
+            ? renderCrop(img, W, H, subBox, { pad: 24, maxW: 900 })
+            : cropDataUrl;
 
-          const canvas = document.createElement('canvas');
-          canvas.width = cw;
-          canvas.height = ch;
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, cw, ch);
-          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
-          return { ...it, cropDataUrl: canvas.toDataURL('image/jpeg', 0.8) };
+          return { ...it, cropDataUrl, focusCropDataUrl, hasSubFocus: isSubInsideGroup };
         });
         resolve(out);
       } catch {
